@@ -4,7 +4,7 @@ Command reference for builder workflows. The binary is `walde`, with the short a
 
 ## Authentication and credentials
 
-`walde login` authenticates interactively with email and password and stores tokens in `~/.writer/credentials.json`. `walde credentials get` prints the stored access, refresh, and ID tokens. `walde credentials refresh` exchanges the refresh token for fresh tokens when the access token has expired.
+`walde login` authenticates interactively with email and password and stores tokens in `~/.walde/credentials.json` (stage-qualified as `~/.walde/credentials.<stage>.json` when `--stage` is set; an existing legacy `~/.writer/` directory is migrated automatically on first run). `walde credentials get` prints the stored access, refresh, and ID tokens. `walde credentials refresh` exchanges the refresh token for fresh tokens when the access token has expired.
 
 ## Project management
 

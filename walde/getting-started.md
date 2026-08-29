@@ -8,7 +8,7 @@ The path from zero to a running, deployed Walde project.
 walde login
 ```
 
-Interactive prompts ask for email and password. This is the user's step, not yours: never run `walde login` on behalf of the user, ask the user to run it themselves. Once they have, you are free to use the CLI. Credentials are stored in `~/.writer/credentials.json`; never commit them to version control.
+Interactive prompts ask for email and password. This is the user's step, not yours: never run `walde login` on behalf of the user, ask the user to run it themselves. Once they have, you are free to use the CLI. Credentials are stored in `~/.walde/credentials.json` (stage-qualified when `--stage` is set); never commit them to version control.
 
 ## 2. Create the project
 
