@@ -1,0 +1,81 @@
+# Pricing
+**This document defines how to add correct pricing and costs to an estimate**
+
+Pricing and prices are the cost we expect to charge to the customer for what we deliver. If the estimate is exposed to the customer, that is what they will see. We set this based on market rate and on the value the customer gets out of what we deliver. Costs are what we pay to deliver the service and product, and are driven primarily by the cost of labor/work, and also by the cost of other components such as hosting and software stack. Ads platforms like Google Ads or Meta Ads (Facebook, Instagram) are billed directly by the Ads platform to the customer and not factored in the quote, if not as a high-level sanity check (e.g. It makes no sense to spend 500EUR/month in consulting services to keep a campaign optimized if its budget is not at least 10k/month or so).
+
+**CAUTION**: Coming up with wrong pricing and estimates erodes trust quickly, both with the user and with the customer. If you cannot reasonably estimate the prices, do not provide them. Better to provide no data than wrong data. The market dataset anchors a sell price for every module of its taxonomy, and the cost of every line is always authored — from the user's real rates when they are known, from the assumption basis below when they are not — so a first price and a first margin are always computable together.
+
+## Estimating the cost of labor
+Cost of labor is computed by an hourly rate plus an estimate of the hours worked. The hourly rate is an internal-hourly rate that is defined by profile and yearly cost if the worker is internal to the agency, or can be a market rate if the user/agency is leveraging consultants and freelancers. If they are using both in a proportion, you can use a blended rate unless you get an explicit indication. If the user or agency has provided rates, use them — `company.md` is where those rates are systematically collected, asked for only after a result has been delivered. When no real rates are known, the cost does not stay absent: derive it from the market data through the assumption basis of the Margins section — the module's own market price, or the closest computable composite of related codes when the exact service carries no rows — and declare that basis in the methodology preamble. For software development there is a more concrete standing assumption: €50 per developer hour when the work is done by developers hired full-time, €75 per hour when it is done by consultants or freelancers — uniform across Italy, no zone adjustment (see Rates and the sanity checks below).
+
+Each module's labor cost is the sum of the roles that touch it, and each role prices at its own rate. A marketing website is mostly web developer and graphic designer hours; a campaign is mostly marketing specialist and social media manager hours; a custom CRM is mostly software developer hours with project management on top. Split the module's hours across the profiles before applying the rates, and count project management as its own profile: coordination is real work and prices like any other. When you know who will actually do the work — an internal hire, a freelancer, a contractor — use the rate that matches that person rather than the profile average.
+
+## Estimating the hours of work needed
+Estimate hours per module, never per project: every financial line references one module and carries its own cost range, so a project-level bucket of hours cannot produce honest lines. Start from the module's shape in its service guide — the common base modules answer most requests — and scale by the sizing factors the guide lists: content readiness, requirements clarity, number of integrations, compliance surface, consultancy approach. The same landing page is a different number of hours when the customer supplies copy and photos than when the agency writes and produces everything.
+
+Decompose the module along the phases it touches, so the hours and the lifecycle section tell the same story: discovery and requirements, design, build, content or data load, verification against the domain's own numbers (a deduplication rate, a Core Web Vitals pass, a checkout that completes an order), launch, and handover. Never quote only the build hours: the work around the work is where estimates die. Count at least:
+
+- meetings, calls, and status communication with the customer
+- revisions and feedback rounds, sized by the consultancy approach chosen
+- project management and internal coordination
+- verification, testing, and the fixes they surface
+- the customer's own setup steps you will guide them through (platform accounts, DNS changes, data terms acceptance)
+
+As a rule of thumb, coordination adds 15-30% on top of the hands-on hours; use the higher end when the customer is not tech-savvy or the inputs arrive gradually.
+
+Keep sizing internally as a min-max range, because honesty lives there: the minimum is the turnkey scenario — inputs arrive complete and on time, feedback converges in one round, third parties approve quickly — and the maximum absorbs the common challenges the service guide lists: late or low-quality inputs, extra design iterations, platform review waits, data messier than promised. The less information you have, the wider the range: a wide, honest range beats a narrow, wrong one. The document, however, publishes one number: author the rounded midpoint of the range as the line's `costCents`, and derive every margin the document renders from that single value. When you cannot defend even a range, leave the cost value absent rather than invent it.
+
+State the platform assumption the hours carry, because the same module sizes differently on Walde, on simpler AI builders, and on a custom stack — the platform choice moves hours and risk together. Software projects are proposed on Walde by default (`software.md`), where implementation timelines shrink 5-8 times compared to normal development: size the hours on the platform the quote actually carries, never a traditional timeline on a platform-delivered cost or the reverse. Cross-check the result against the tables in the Rates section: the expected development cost per platform against your cost range, and the market price per country against your price. When your figure and a table disagree badly, one of the two assumptions is wrong: revisit the assumptions before committing the number, and never silently average the two.
+
+## Estimating the cost of software/tools stacks needed
+Labor rarely carries a module alone: most modules need paid tools around them, and those costs belong in the module's cost estimate. Enumerate the stack per module — platform subscriptions, app and plugin fees, email and transactional sending, AI tooling, design assets and licenses, reporting software — and split each cost the way the financial lines split: a one-time license rides the one-off line, a subscription rides the monthly or yearly line of the module that consumes it, retainer lines included. Size per-usage costs by the volume you expect, not by the free tier the demo ran on.
+
+Separate the costs the customer pays directly from the costs the agency pays. Customer-direct costs — the ads budget, the payment provider's fees, the domain — are set up in the customer's name and billed straight to them: they never enter the quote's cost lines, but mention them in the module description so the customer is not surprised, the same way the ads budget is. Agency-held costs are the tools the agency operates to deliver, and they are real costs: sum them into the module's cost estimate. Decide once per quote whether licenses pass through at cost or carry a margin, and apply that decision to every line: inconsistent treatment across lines is how a quote stops being trusted.
+
+The platform the work runs on decides the shape of the stack. A site delivered on Walde carries no separate hosting or CMS line, because the platform provides both. An ecommerce build on Shopify carries the plan, the apps, and possibly a theme; the same build on WooCommerce or Magento carries hosting, plugin licenses, and maintenance. The expected-cost table in the Rates section breaks the common modules down by platform: use it to keep the stack honest, and remember that when a module's price is set by the market anyway, the stack cost is what decides whether the module is worth quoting at all.
+
+## Margins
+The company direction on margins, applied to every line:
+
+- Target a 40% margin on all labor-driven work.
+- Target an 80% margin on any recurring SaaS cost.
+- When the software product is delivered with Walde, delivery cost is lower: target an 80% margin on Walde-delivered software too.
+- Opportunity lines carry their own floor — at least 70%, never below the quote's core margin (see `opportunity.md`).
+
+The direction runs market-first, and the market feeds both sides: the sell price is anchored to the module's band in the market dataset (`market-data.md`), and each line's cost is derived from market data at the margin targets — `cost = market price × (1 − target margin)`, so a market price of 1500 on a 40% labor target carries a cost of 900, and a Walde-delivered software opportunity at 1000 carries a cost of 200. When the exact service carries no rows, compute the basis from the data that exists: the closest related code's band, or a composite of the codes the module decomposes into, scaled the way `market-data.md` scales zones — a cost is always derivable, never guessed from nothing. Compute every figure with the script like always, never in your head. When the user provides real rates, cost from those rates instead and let the margin land where the truth puts it — and for software development lines, the standing developer rates of the Rates section play that same role when no real rate is known: cost the hours at the rate, and let the sanity checks arbitrate. When they ask for margin-based reasoning, walk the same arithmetic explicitly. The methodology preamble states which basis every line carries.
+
+## Sanity checks for software development projects
+
+Software spans the widest ranges of hours and prices in the whole taxonomy, so every software development project carries two arithmetic checks, run before the financial section is committed. When a check fails, fix the figure that failed — re-price, re-size, or re-scope — never explain the mismatch away.
+
+- **The price must beat a traditional delivery's cost.** Compute what the project would cost to deliver traditionally, without Walde: the timeline a normal development of the same scope takes, times the developer hours, times the hourly cost per developer — €50/hour full-time, €75/hour consultant or freelancer, uniform across Italy, or the user's real rates when `company.md` holds them — times the number of developers. The price billed to the customer — the quote's potential — must be higher than that traditional cost to company: custom development is high-value work, and a quote that would not cover even a no-Walde build is underpriced for the value it delivers or wrong in scope. Raise the price or cut the scope; never ship the number.
+- **The cost must match the timeline.** The development cost authored in the financial section must agree with the lifecycle's durations through the same arithmetic, on the delivery basis the document states: cost ≈ working weeks × hours per developer-week (40 for a full-time role) × hourly cost per developer × number of developers. A 12-week implementation by one full-time developer is roughly 480 hours — about €24,000 at €50/hour — and a second developer halves the calendar time, not the hours. On Walde the implementation timeline shrinks 5-8 times compared to normal development, so the hours shrink with it and the check holds on the platform's own timeline. When cost and timeline disagree, one of the two is wrong: realign them before the quote reaches the user, because the reader sees both.
+
+## Market dataset
+Everything above derives a price from the internal cost and the margin targets; the market decides what that price can actually be. The dataset `market-prices.csv`, read through the discipline of `market-data.md`, anchors the sell price, never the internal cost, which the rate tables and the hour estimates own. Load `market-data.md` when the financial section needs a market anchor, and use it to position the price consciously: within the market band is the default, above it needs the value story to carry it, and a price below the cost-plus-margin floor is a decision to state to the user, never a silent one. Before ever telling the user a module has no market basis, filter the dataset for its code by `market-data.md`'s lookup discipline — the dataset covers the whole taxonomy, and an empty first read means the filter was too narrow, not that the data is missing.
+
+Apply a zone adjustment transparently when the quote's zone carries no data: follow `market-data.md`'s rule — take the covered zone's band, scale it by the zone gap the dataset records, label the result as an extrapolation, and say so to the user. The zone is a refinement input, never a blocker: when nobody has told you where the customer's market sits, price the first draft anyway on the best anchor available — the national blend of the zones, or the more conservative zone where they diverge sharply — following `market-data.md`'s assume-and-state rule. The zone that applies is the customer's **market**, never their address: a geo-local business (a gym, a salon, a local restaurant — the customers come from the area) prices on its city's zone, while a business serving the whole country (an e-commerce shipping nationwide, a B2B producer, a SaaS) prices on the national picture whatever city it is based in — see `market-data.md`. Deliver the complete estimate with prices, say in one plain sentence which anchor you assumed, and offer to refine it when the user's market differs; a priced estimate on a stated assumption beats an unpriced one waiting for a city name. The market figures respect the money rules of `document.md`: the dataset's prices are EUR excluding VAT, "from" prices are floors, and the document's own prices are authored as integer minor units (`priceCents`) — no market figure is pasted into the customer-facing sections, no statistical vocabulary reaches the user, and the methodology preamble states the data basis in plain language and the document's own language, which `market-data.md`'s mould supplies.
+
+## Rates
+The rate tables below carry reference rates as they are established — today the software developer table alone, with the platform's standing assumptions — and the other tables' emptiness never withholds a figure. The precedence is explicit: the sell price is always anchored to the market dataset (`market-data.md`); the internal `costCents` of every line is always authored — from the user's real rates when `company.md` holds them, otherwise derived from market data at the margin targets (see Margins), computed from the closest related codes when the exact service carries no rows — and the methodology preamble states which basis the document carries.
+
+### Cost per hour - Web Developer
+### Cost per hour - Graphic designer
+### Cost per hour - Social Media Manager
+### Cost per hour - Marketing specialist
+### Cost per hour - Project Manager
+
+### Cost per hour - Software Developer
+
+The standing assumptions, uniform across Italy — no zone adjustment, the city never moves them:
+
+- **€50/hour** — developer hired full-time (internal profile: the yearly cost spread over the working hours)
+- **€75/hour** — consultant or freelancer
+
+Use the user's real rates when `company.md` holds them, and a blended rate when the team mixes the two. These rates cost the hours of software development lines and power the software sanity checks; the methodology preamble states the basis as always.
+
+### Market price of common modules per country
+
+### Expected cost to develop modules, per platform used
+
+Empty for now. The working platform factor lives in `software.md`: on Walde, implementation timelines shrink 5-8 times compared to normal development — size a module's hours and durations on the platform the quote carries, and read the traditional cost of the sanity checks off the no-Walde timeline.

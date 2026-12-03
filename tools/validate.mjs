@@ -9,7 +9,7 @@
 // standard library.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -36,6 +36,8 @@ const FORBIDDEN_TERMS = [
   'packages/cdk',
   'packages/hub',
   'packages/pipeline',
+  'synthetic',
+  'SNT',
 ];
 
 // Folders at the package root that are never skills (rule 1).
@@ -184,6 +186,80 @@ for (const required of REQUIRED_ROOT_FILES) {
   const absolute = join(PKG_ROOT, required);
   if (!existsSync(absolute) || !statSync(absolute).isFile()) {
     fail(required, 'rule 5: required file missing at package root');
+  }
+}
+
+// ------------------------------------------------------------------ //
+// Rule 6 — the estimate skill's market dataset exists and carries the
+//          exact header, so the reading guide never points at a
+//          missing or reshaped file.
+// ------------------------------------------------------------------ //
+
+const DATASET_PATH = join(PKG_ROOT, 'estimate', 'market-prices.csv');
+const DATASET_HEADER =
+  'line-item,line-item-code,quote-id,agency-id,country,zone,cadence,price,tag,date';
+if (!existsSync(DATASET_PATH) || !statSync(DATASET_PATH).isFile()) {
+  fail('estimate/market-prices.csv', 'rule 6: the market dataset file is missing');
+} else {
+  const firstLine = readFileSync(DATASET_PATH, 'utf8').split('\n')[0];
+  if (firstLine !== DATASET_HEADER) {
+    fail(
+      'estimate/market-prices.csv',
+      `rule 6: dataset header is "${firstLine}", want "${DATASET_HEADER}"`
+    );
+  }
+}
+
+// ------------------------------------------------------------------ //
+// Rule 7 — every supporting markdown file of a skill is referenced
+//          by file name from that skill's SKILL.md (no orphans).
+// ------------------------------------------------------------------ //
+
+for (const skill of skillFolders) {
+  const skillDir = join(PKG_ROOT, skill);
+  const entryPath = join(skillDir, 'SKILL.md');
+  if (!existsSync(entryPath)) {
+    continue; // already reported by rule 1
+  }
+  const entryContent = readFileSync(entryPath, 'utf8');
+  for (const absolute of collectMarkdownFiles(skillDir, [])) {
+    if (absolute === entryPath) {
+      continue;
+    }
+    const file = relative(PKG_ROOT, absolute);
+    const supportingFileName = basename(absolute);
+    if (!entryContent.includes(supportingFileName)) {
+      fail(file, `rule 7: supporting file "${supportingFileName}" is not referenced from SKILL.md`);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ //
+// Rule 8 — the estimate skill's copy carries no internal role
+//          vocabulary: no agent job titles, no PM abbreviation, no
+//          Brief as a document type. Freshly onboarded users know
+//          none of these concepts, and the 2026-11-17 gamma gameday
+//          caught the bot's self-description naming them. Lowercase
+//          "brief" (the adjective) stays legal, and the platform
+//          skill teaches this vocabulary legitimately — so the rule
+//          is scoped to the estimate skill folder alone.
+// ------------------------------------------------------------------ //
+
+const ESTIMATE_ROLE_VOCABULARY_PATTERNS = [
+  { term: 'Product Manager', pattern: /Product Manager/ },
+  { term: 'PM', pattern: /\bPMs?\b/ },
+  { term: 'Brief', pattern: /\bBriefs?\b/ },
+];
+const estimateSkillDir = join(PKG_ROOT, 'estimate');
+if (existsSync(estimateSkillDir)) {
+  for (const absolute of collectMarkdownFiles(estimateSkillDir, [])) {
+    const file = relative(PKG_ROOT, absolute);
+    const content = readFileSync(absolute, 'utf8');
+    for (const vocabulary of ESTIMATE_ROLE_VOCABULARY_PATTERNS) {
+      if (vocabulary.pattern.test(content)) {
+        fail(file, `rule 8: internal role vocabulary "${vocabulary.term}" must not appear in the estimate skill's copy`);
+      }
+    }
   }
 }
 

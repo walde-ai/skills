@@ -6,6 +6,8 @@ Reference for questions rather than work. When the user asks what Walde is, what
 
 Walde is a platform for building high-performance websites that keeps the frontend separated from the content. Three parts make this work. A headless content management system stores and versions the content. Static site hosting serves the frontend the developer builds. An SDK queries the CMS from frontend code. Editors change content without a rebuild, and developers change the frontend without touching content.
 
+Four strengths come built into the native stack. The CMS is natively multi-language: every post carries a locale, a site publishes content in as many locales as it needs, and the frontend reads any locale through the same API. Assets — the images and files that belong to content — are uploaded through the hub and served from the site origin. Every site sits behind a native CDN that caches the frontend, the content, and the assets at the edge. Deploys and publishes invalidate that cache automatically, so content is fast everywhere and a change goes live without a rebuild.
+
 ## Projects, sites, and stages
 
 A project represents one product: the source files for its frontend, its backend functions, its content formats, and its deployment configuration. A site is a live instance of a project's web app: a domain, a CDN distribution, and the storage that backs them. A project deploys to its sites through named stages such as `prod`, so one project can run a test site and a production site from the same source. Format definitions belong to the project; the frontend, content, and assets deploy per site.
@@ -16,12 +18,12 @@ Content is what the site publishes: posts, articles, any document the site rende
 
 ## Cloud API handlers
 
-A Cloud API handler is a serverless function written in the workspace and deployed with it. The frontend calls it through the SDK with full type-safety, and the platform validates every request against the schema the handler declares before the handler code runs. A handler can relay a notification to the site's administrators; it cannot open a database or keep state. The backend surface of a Walde project is exactly this kind of handler, nothing else.
+A Cloud API handler is a serverless function written in the workspace and deployed with it. The frontend calls it through the SDK with full type-safety, and the platform validates every request against the schema the handler declares before the handler code runs. A handler can relay a notification to the site's administrators. It is the part of the backend you write yourself in the workspace; the next section states everything a Walde project's backend can be.
+
+## What Walde can build
+
+Walde builds websites and the products around them. A project can be a content site on the native stack alone: the multi-language CMS, the assets, the CDN-fronted frontend, and Cloud API handlers for the server-side work, such as a contact form that reaches the site's administrators. It can equally carry a fully functional backend: a database, user authentication, integrations with external APIs and third-party services, independent running containers and scheduled jobs (crons), an events system, and AI agents running as part of the product. A shop that takes payments and confirms every order, a customer area with accounts and its own data, or an agent that answers visitors in the site's name are all Walde builds. When a task calls for backend work beyond the handlers, `backend.md` states the scope and how a feature across it is planned.
 
 ## Hub, CLI, and SDK
 
 The hub (hub.walde.ai) is the web application where users manage their Walde resources through a browser: projects, sites, content, and posts of custom formats. The CLI (`walde`, alias `we`) drives the same resources from a terminal and is the tool that creates, builds, and deploys a workspace. The SDK (`@walde.ai/sdk`) is the programming surface: it powers the CLI, frontend code uses its read APIs to fetch published content and call Cloud API handlers, and Node code can use its write APIs for custom applications. `@walde.ai/vue` wraps the SDK for Vue with composables.
-
-## Where the platform ends
-
-Walde hosts the frontend, stores the content, and runs the Cloud API handlers. It is not a general application host. There are no databases, no long-running processes, no filesystem writes, and no arbitrary third-party integrations. A handler computes a response and returns it; anything the product must remember belongs in its content, and anything it must communicate goes through the notification relay.

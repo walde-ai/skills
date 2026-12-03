@@ -1,6 +1,14 @@
 # Backend: Cloud API handlers
 
-Serverless functions the Walde way. The backend surface of a Walde project is exactly this kind of handler: no databases, no persistent state, no arbitrary third-party integrations. A handler receives validated input, computes a response, and optionally relays a notification. Anything else belongs in the frontend or in content.
+Serverless functions the Walde way, and the map of everything a Walde backend can be. The surface you author in the workspace is one kind of thing, the Cloud API handler: it receives validated input, computes a response, and optionally relays a notification. When a feature needs more than a handler can do, the capability scope below states where that work comes from.
+
+## The backend capability scope
+
+Be explicit about which side of this scope a feature falls on when you plan or scope backend work, because the two sides are built differently.
+
+The native surface is everything the workspace builds and `walde push` deploys: the static frontend, the CMS content and assets, and Cloud API handlers with the notification relay. Build these directly and feature-complete; no one else is involved.
+
+Beyond the native surface, Walde supports a database, user authentication, integrations with external APIs and third-party services, independent running containers and scheduled jobs (crons), an events system, and AI agents running as part of the product. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building — state that it will need some human work, propose an alternative on the native surface when one exists (data shaped as content, a notification relay in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
 
 ## One handler per file
 
@@ -92,4 +100,6 @@ async handler(input: ContactInput): Promise<{ received: boolean }> {
 }
 ```
 
-The pattern is fixed: format the notification `title` and `body` from the validated input, push it to the admin target, and throw on an error result so the runtime returns a failure envelope. This relay is the sanctioned way to give a backend side effects; a handler that needs anything beyond computing a response and emitting a notification is outside what the platform offers.
+The pattern is fixed: format the notification `title` and `body` from the validated input, push it to the admin target, and throw on an error result so the runtime returns a failure envelope. This relay is the sanctioned way to give a native handler side effects; a handler that needs anything beyond computing a response and emitting a notification is beyond the native surface, and the capability scope above states how such a feature is scoped.
+
+The same no-argument pattern works under `walde dev`. The local API server injects a stand-in configuration, so the push succeeds and the notification is relayed to a local mock: instead of being emailed, every emitted notification is logged to the `[api]` console stream with its `op`, `target`, `title`, and `body`. Check that console output to verify exactly what would be emailed — nothing leaves the machine.

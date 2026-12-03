@@ -65,7 +65,7 @@ This starts two processes and streams their output with `[api]` and `[ui]` prefi
 1. A local cloud API server on `http://localhost:3001`, watching `dev/cloud/src/apis`.
 2. The Vite dev server from `dev/ui`.
 
-The Vite dev server proxies requests to `/_walde/api` to the API server, so frontend code calls Cloud API handlers exactly as it does in production. Press `Ctrl+C` to stop both processes.
+The Vite dev server proxies requests to `/_walde/api` to the API server, so frontend code calls Cloud API handlers exactly as it does in production. The notification relay is mocked locally: the API server injects a stand-in configuration for `MakeWaldeCloud()`, and every notification a handler pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed — the success path of the sanctioned contact-form pattern is fully testable in local development. Press `Ctrl+C` to stop both processes.
 
 ## 6. Build and deploy
 
@@ -73,6 +73,6 @@ The Vite dev server proxies requests to `/_walde/api` to the API server, so fron
 walde push [--target <stageName>] [--site-id <siteId>] [--no-cache-invalidation]
 ```
 
-`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle: it builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}`, pushes content from `content.contentPath` and assets from `content.assetsPath` (skipping both when the folders are absent, which is the normal case when content is managed in the hub), installs the cloud package dependencies, and deploys the Cloud API handlers from `dev/cloud/src/apis` when that folder exists. Each step prints progress with timing.
+`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle: it installs the cloud package dependencies when `dev/cloud/package.json` exists (always first, because a type-checked UI build resolves its cloud API contracts' imports — e.g. zod — from `dev/cloud/node_modules`), builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}`, pushes content from `content.contentPath` and assets from `content.assetsPath` (skipping both when the folders are absent, which is the normal case when content is managed in the hub), and deploys the Cloud API handlers from `dev/cloud/src/apis` when that folder exists. Each step prints progress with timing.
 
 After a successful deploy, the CDN cache is invalidated automatically so changes are visible immediately; pass `--no-cache-invalidation` to skip that step.

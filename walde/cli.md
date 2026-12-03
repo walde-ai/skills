@@ -4,7 +4,7 @@ Command reference for builder workflows. The binary is `walde`, with the short a
 
 ## Authentication and credentials
 
-`walde login` authenticates interactively with email and password and stores tokens in `~/.walde/credentials.json` (stage-qualified as `~/.walde/credentials.<stage>.json` when `--stage` is set; an existing legacy `~/.writer/` directory is migrated automatically on first run). `walde credentials get` prints the stored access, refresh, and ID tokens. `walde credentials refresh` exchanges the refresh token for fresh tokens when the access token has expired.
+`walde login` authenticates interactively with email and password and stores tokens in `~/.walde/credentials.json` (stage-qualified as `~/.walde/credentials.<stage>.json` when `--stage` is set; an existing legacy `~/.writer/` directory is migrated automatically on first run). `walde credentials get` prints the stored access, refresh, and ID tokens. `walde credentials refresh` exchanges the refresh token for fresh tokens when the access token has expired. A credentials file written by the Walde platform inside an agent container (marked `"kind": "run"`) holds the self-refreshing run token in all three slots: commands auto-refresh it through the platform's `POST /v1/runs/token/refresh` route when it nears expiry, so `walde` invocations keep working through the container's whole lifetime — never run `walde login` against such a file.
 
 ## Project management
 
@@ -50,7 +50,7 @@ Content and assets are managed in the hub by preference: editors write posts, up
 
 `walde content list` lists published content for the workspace's site.
 
-`walde content push <file> [--site-id <siteId>] [--target <stageName>] [--no-cache-invalidation]` pushes one markdown post. `walde content push --all [folder]` pushes every post from a folder, defaulting to the workspace content path. The CDN cache is invalidated after each successful push unless disabled.
+`walde content push <file> [--site-id <siteId>] [--target <stageName>] [--no-cache-invalidation]` pushes one markdown post. `walde content push --all [folder]` pushes every post from a folder, defaulting to the workspace content path. Both publish native-format posts; a custom-format post is published from a typed JSON document with `walde content push-custom <file> --locale <code>` (the members `formatId`, `key`, `name`, and `fields`). The CDN cache is invalidated after each successful push unless disabled.
 
 `walde asset push <file> [--key <key>] [--site-id <siteId>] [--target <stageName>] [--no-cache-invalidation]` uploads one asset under the `assets/` prefix, and `walde asset push --all [--path <directory>]` uploads every file from the assets folder. Uploaded assets are served from the `_walde/assets` path prefix of the site origin.
 
@@ -60,7 +60,7 @@ Custom post formats are named, ordered sequences of typed fields owned by a proj
 
 `walde format list [--project <projectId>]` prints the format IDs, names, field counts, and last-updated timestamps.
 
-`walde format create [--project <projectId>] [--name <name>] [--field <spec>]...` creates a format. When `--name` and at least one `--field` are supplied the command runs without prompts; otherwise it prompts for whatever is missing. Each `--field` spec is a string `name:type:default`; the default segment is optional (two segments `name:type` omit it, and the type's empty default applies: `0` for `number`, the empty string for every other type). Defaults that contain a colon, and field descriptions, can only be entered through the interactive flow.
+`walde format create [--project <projectId>] [--name <name>] [--field <spec>]...` creates a format. When `--name` and at least one `--field` are supplied the command runs without prompts; otherwise it prompts for whatever is missing. Each `--field` spec is a string `name:type:default`; the default segment is optional (two segments `name:type` omit it, and the type's empty default applies: `0` for `number`, `[]` for `referenceList`, the empty string for every other type). A reference field names its target in the type segment (`Brand:reference=<formatId>`), and a select field its options separated by `|` (`Region:select=Lazio|Umbria:Lazio`). Defaults and options that contain a colon, and field descriptions, can only be entered through the interactive flow.
 
 `walde format edit <formatId> [--project <projectId>] [--name <name>] [--field <spec>]...` replaces a format's name and full field set in one operation. Fields you do not re-enter are dropped. Existing published posts are untouched; the next edit of a post validates against the new definition.
 

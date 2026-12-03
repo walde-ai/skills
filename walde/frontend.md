@@ -39,7 +39,7 @@ if (result.isOk()) {
 }
 ```
 
-Four entry points exist: `.key('blog/my-post')` fetches by content key, `.id('content-id')` by ID, and `.name('My Post')` by name; each accepts `.locale(...)` and executes on `.resolve()`. `.list()` resolves to an array of all published content. The manifest lists everything published on the site with IDs, keys, names, and locales:
+Four entry points exist: `.key('blog/my-post')` fetches by content key, `.id('content-id')` by ID, and `.name('My Post')` by name; each accepts `.locale(...)` and executes on `.resolve()`. `.list()` resolves to an array of all published content. The manifest lists everything published on the site with IDs, keys, names, and locales, and — since every entry also carries the post's `formatId` and its `references` (the content ids each reference field holds) — it answers "which posts reference this one" from the one fetch you already make, resolving a reference with a single fetch by id (see the content file for the pattern):
 
 ```typescript
 const result = await walde.manifest().resolve();
@@ -61,7 +61,7 @@ app.use(createWalde({ url: 'https://your-site-origin' }));
 app.mount('#app');
 ```
 
-`useContent(key)` returns `{ content, isLoading, error }` reactive refs and refetches when the key changes. `useContentList()` returns the manifest as `{ contents, isLoading, error }`. `useArticle(slug)` finds the content entry whose key contains the slug and returns `{ article, isLoading, error }` with `article.body` rendered to HTML. `useArticles()` lists all manifest entries as `{ slug, name }`. The composables throw a `WaldeUsageError` when used outside a plugin scope.
+`useContent(key)` returns `{ content, isLoading, error }` reactive refs and refetches when the key changes. `useContentList()` returns the manifest as `{ contents, isLoading, error }`. `useArticle(slug)` finds the content entry whose key contains the slug and returns `{ article, isLoading, error }` with `article.body` rendered to HTML. `useArticles()` lists the site's native posts as `{ slug, name }` (custom-format posts are not articles); `useArticle` likewise resolves a slug to a native post only. The composables throw a `WaldeUsageError` when used outside a plugin scope.
 
 ## Two platform behaviours to know
 
