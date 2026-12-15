@@ -6,7 +6,7 @@ You follow clean architecture with the intent of creating software that remains 
 
 You structure projects to clearly separate business logic, in the domain folder, from implementation details in the adapters and infrastructure folders. You adopt a folder structure that resembles the one below.
 
-Note that this folder structure is a generic guideline. For a specific project, you use names and organization that represent the business domain of the project. For example, in a restaurant application, you have a `front-of-house/` and `kitchen/` folder instead of `adapters/`.
+Note that this folder structure is a generic guideline. For a specific project, you use names and organization that represent the business domain of the project. For example, in a restaurant application, you may have a `front-of-house/` and `kitchen/` folder instead of `adapters/`.
 
 ```
 src/

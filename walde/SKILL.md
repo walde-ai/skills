@@ -95,6 +95,7 @@ walde/
 ├── getting-started.md # Zero to a deployed project: project create, init, the dev loop, push
 ├── cli.md             # The command reference for builder workflows
 ├── frontend.md        # The Vue UI structure and the SDK read path
-├── backend.md         # Cloud API handlers, contracts, the notification relay
+├── admin.md           # The admin SDK for scripts: sites, content, assets, cloud push, configuration
+├── backend.md         # Cloud API handlers, contracts, the notification relay, stores
 └── content.md         # The content model: formats, publishing, consumption
 ```

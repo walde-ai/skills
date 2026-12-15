@@ -10,23 +10,22 @@ You need Node.js, the `walde` CLI installed globally from npm (`npm install -g @
 
 Every Walde project is a workspace with this shape:
 
-```
+```text
 <project root>/
-├── walde.json              # workspace marker and configuration
-├── dev/
-│   ├── ui/                 # Vue 3 + Vite single-page application
-│   │   └── src/assets/     # static files and images that are part of the UI
-│   └── cloud/              # cloud package with your backend functions
-│       └── src/
-│           ├── apis/       # one WaldeApi handler per file
-│           ├── contracts/  # zod schemas and inferred types
-│           ├── domain/     # your business logic
-│           └── infra/      # infrastructure adapters
-└── content/                # optional local authoring surface for automation
-    ├── content/            # markdown posts with YAML frontmatter
-    └── assets/             # article images and other content assets
+├── walde.json              # workspace marker and UI build configuration
+└── dev/
+    ├── ui/                 # Vue 3 + Vite single-page application
+    │   ├── src/assets/     # static files and images that are part of the UI
+    │   └── types/          # auto-managed WaldeApiRegistry type augmentation
+    └── cloud/              # cloud package with your backend tasks and stores
+        └── src/
+            ├── tasks/      # one WaldeTask / WaldeApi per file (legacy apis/ also supported)
+            ├── contracts/  # zod schemas and inferred types
+            ├── stores/     # one WaldeStore per file
+            ├── domain/     # your business logic
+            └── infra/      # infrastructure adapters
 ```
 
-The `walde.json` marker links the workspace to a project and configures the build and deploy commands. All commands in this skill's files accept the global `--stage` option (`alpha`, `beta`, `gamma`, `prod`) to choose the environment; the default is `prod`.
+The `walde.json` marker links the workspace to a project and configures the UI build. By default the CLI talks to the Walde platform with no configuration. Every command accepts the global `--stage <name>` option, which selects a named configuration: the CLI reads `walde.<name>.json` from the workspace or from `~/.walde/` and keeps that configuration's credentials apart, in `~/.walde/credentials.<name>.json`. You do not need it unless Walde gives you a stage name; the `cli.md` file of this skill has the details.
 
-Content lives in the hub, not in the repository: editors publish posts and article images through hub.walde.ai, and the deploy commands skip the `content/` folders when they are absent. Keep static files and images that are part of the UI inside `dev/ui`, where the frontend bundle carries them.
+Content lives in the hub, not in the repository: editors publish posts and article images through hub.walde.ai, and automated flows push them through the CLI publish commands or SDK. Keep static files and images that are part of the UI inside `dev/ui`, where the frontend bundle carries them.

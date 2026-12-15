@@ -26,11 +26,10 @@ walde init <project-id>
 
 ## 3. What walde init creates
 
-`walde init` seeds a minimal `walde.json` carrying the project ID, polls the backend until the project reaches the `ACTIVE` state, and prompts interactively for the UI and content configuration, offering these defaults: `workingDirectory=./dev/ui`, `distFolder=dist`, `contentPath=content/content`, `assetsPath=content/assets`. It then scaffolds the workspace:
+`walde init` seeds a minimal `walde.json` carrying the project ID, polls the backend until the project reaches the `ACTIVE` state, and prompts interactively for the UI configuration, offering these defaults: `workingDirectory=./dev/ui`, `distFolder=dist`. It then scaffolds the workspace:
 
-- `dev/cloud/src/apis`, `dev/cloud/src/contracts`, `dev/cloud/src/domain`, and `dev/cloud/src/infra` — the cloud package: one handler per file in `apis`, zod schemas and inferred types in `contracts`, business logic in `domain`, adapters in `infra`
-- `dev/ui` — a Vue 3 + Vite application with TypeScript, a `dev` script that runs Vite, and a `build` script that type-checks with `vue-tsc` before bundling; its Vite config proxies `/_walde/api` requests to the local cloud API server. Static files and images that are part of the UI belong here, bundled with the frontend
-- `content/content` and `content/assets` — optional local folders for markdown authoring and article images when you drive content through automation. Content itself is managed in the hub: editors write posts, upload images, and publish from the browser, and the deploy skips these folders when they are absent
+- `dev/cloud/src/tasks`, `dev/cloud/src/contracts`, `dev/cloud/src/domain`, and `dev/cloud/src/infra` — the cloud package: one task per file in `tasks` (legacy `dev/cloud/src/apis` workspaces continue to work), zod schemas and inferred types in `contracts`, business logic in `domain`, adapters in `infra`
+- `dev/ui` — a Vue 3 + Vite application with TypeScript, a `dev` script that runs Vite, and a `build` script that type-checks with `vue-tsc` before bundling; its Vite config proxies `/_walde/api` requests to the local server, and `dev/ui/types/walde-cloud-api/index.d.ts` carries the auto-managed `WaldeApiRegistry` augmentation
 
 ## 4. The walde.json shape
 
@@ -44,15 +43,11 @@ After `walde init`, the file has its full form:
     "buildCommand": "npm run build",
     "workingDirectory": "./dev/ui",
     "distFolder": "dist"
-  },
-  "content": {
-    "contentPath": "content/content",
-    "assetsPath": "content/assets"
   }
 }
 ```
 
-`projectId` links the workspace to the project. `ui.buildCommand` is the shell command that builds the UI; set it to `null` to skip the build step. `ui.workingDirectory` is where the build runs, relative to the project root. `ui.distFolder` is the output directory inside the working directory. `content.contentPath` and `content.assetsPath` are the content and asset folders, relative to the project root. Commit `walde.json` to version control.
+`projectId` links the workspace to the project. `ui.buildCommand` is the shell command that builds the UI; set it to `null` to skip the build step. `ui.workingDirectory` is where the build runs, relative to the project root. `ui.distFolder` is the output directory inside the working directory. Content and assets live in the platform (managed through the hub, the CLI publish commands, or the SDK), not in `walde.json`. Commit `walde.json` to version control.
 
 ## 5. The local development loop
 
@@ -60,12 +55,13 @@ After `walde init`, the file has its full form:
 walde dev
 ```
 
-This starts two processes and streams their output with `[api]` and `[ui]` prefixes:
+`walde dev` first checks the cloud code and syncs the user pool registries, then starts three processes and streams their output with `[api]` and `[ui]` prefixes:
 
-1. A local cloud API server on `http://localhost:3001`, watching `dev/cloud/src/apis`.
+1. A local cloud server on `http://localhost:3001`, serving the tasks of `dev/cloud/src/tasks` (and legacy `dev/cloud/src/apis`) with the stores of `dev/cloud/src/stores`.
 2. The Vite dev server from `dev/ui`.
+3. A TypeScript watcher over `dev/cloud`, which prints only errors under `[api]`.
 
-The Vite dev server proxies requests to `/_walde/api` to the API server, so frontend code calls Cloud API handlers exactly as it does in production. The notification relay is mocked locally: the API server injects a stand-in configuration for `MakeWaldeCloud()`, and every notification a handler pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed — the success path of the sanctioned contact-form pattern is fully testable in local development. Press `Ctrl+C` to stop both processes.
+The Vite dev server proxies requests to `/_walde/api` to the local server, so frontend code calls API tasks exactly as it does in production. The notification relay is mocked locally: the server injects a stand-in configuration for `this.context.cloud` / `MakeWaldeCloud()`, and every notification a task pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed, so the success path of the contact-form pattern is testable in local development. A failed check prints its findings and stops before any server starts. Press `Ctrl+C` to stop the session; `cli.md` lists the warnings the command prints before starting.
 
 ## 6. Build and deploy
 
@@ -73,6 +69,4 @@ The Vite dev server proxies requests to `/_walde/api` to the API server, so fron
 walde push [--target <stageName>] [--site-id <siteId>] [--no-cache-invalidation]
 ```
 
-`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle: it installs the cloud package dependencies when `dev/cloud/package.json` exists (always first, because a type-checked UI build resolves its cloud API contracts' imports — e.g. zod — from `dev/cloud/node_modules`), builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}`, pushes content from `content.contentPath` and assets from `content.assetsPath` (skipping both when the folders are absent, which is the normal case when content is managed in the hub), and deploys the Cloud API handlers from `dev/cloud/src/apis` when that folder exists. Each step prints progress with timing.
-
-After a successful deploy, the CDN cache is invalidated automatically so changes are visible immediately; pass `--no-cache-invalidation` to skip that step.
+`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle. When `dev/cloud/package.json` exists it first installs the cloud package dependencies (a type-checked UI build resolves its contracts' imports, such as zod, from `dev/cloud/node_modules`), syncs the user pool registries, and type-checks the cloud code. It then builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}`, invalidates the CDN cache (unless `--no-cache-invalidation` is set), and pushes the cloud code from `dev/cloud/src/tasks`, `apis`, `stores`, and `user-pools`. A failed step stops the push before anything uploads. Each step prints progress with timing.

@@ -4,7 +4,7 @@ How the UI is structured and how it reads content and calls backend functions.
 
 ## The scaffolded application
 
-`dev/ui` is a Vue 3 single-page application built with Vite and the official Vue plugin, written in TypeScript. The `build` script runs `vue-tsc` before `vite build`, so a build fails on type errors; keep types correct rather than suppressing them. `main.ts` mounts the root `App.vue` component, and `index.html` carries the entry point.
+`dev/ui` is a Vue 3 single-page application built with Vite and the official Vue plugin, written in TypeScript. The `build` script runs `vue-tsc` before `vite build`, so a build fails on type errors; keep types correct rather than suppressing them. `main.ts` creates a router with web history and one route (`/`, named `home`, rendering `src/views/HomeView.vue`), installs the router and then the Walde plugin, and mounts the root `App.vue`, which renders only the router's view (`<RouterView />`); `index.html` carries the entry point. Add pages as route components under `src/views` and register them in the router.
 
 Keep the source organised by feature rather than by file type: one folder per page or feature under `src/`, each holding its components, and shared components in a common folder. Use the SDK entry described below in a small module of its own so every component obtains the same instance.
 
@@ -39,7 +39,7 @@ if (result.isOk()) {
 }
 ```
 
-Four entry points exist: `.key('blog/my-post')` fetches by content key, `.id('content-id')` by ID, and `.name('My Post')` by name; each accepts `.locale(...)` and executes on `.resolve()`. `.list()` resolves to an array of all published content. The manifest lists everything published on the site with IDs, keys, names, and locales, and — since every entry also carries the post's `formatId` and its `references` (the content ids each reference field holds) — it answers "which posts reference this one" from the one fetch you already make, resolving a reference with a single fetch by id (see the content file for the pattern):
+Four entry points exist: `.key('blog/my-post')` fetches by content key, `.id('content-id')` by ID, and `.name('My Post')` by name; each needs `.locale(...)` (without it the read resolves to an error) and executes on `.resolve()`. A read resolves to the post's `name`, `key`, `format`, and `parts`, a map from field name to a part carrying `format` and `data`; the content file of this skill describes the parts. `.list()` resolves to the manifest's entries, one per published post, without their parts. The manifest lists everything published on the site with IDs, keys, names, and locales, and — since every entry also carries the post's `formatId` and its `references` (the content ids each reference field holds) — it answers "which posts reference this one" from the one fetch you already make, resolving a reference with a single fetch by id (see the content file for the pattern):
 
 ```typescript
 const result = await walde.manifest().resolve();
@@ -48,23 +48,134 @@ if (result.isOk()) {
 }
 ```
 
-## The Vue plugin (optional)
+## The Vue plugin
 
-`@walde.ai/vue` wraps the SDK for Vue. Register the plugin once, then use the composables in components:
+`@walde.ai/vue` wraps the SDK for Vue. Its peer dependencies are `vue` 3.5 or later, `vue-router` 4.2 or later, and `@walde.ai/sdk`; the router is required because the package types `meta.auth` on routes and reads the active router. The scaffolded `main.ts` already registers the plugin once, after the router; the composables are then available in every component:
 
 ```typescript
 import { createApp } from 'vue';
+import { createRouter, createWebHistory } from 'vue-router';
 import { createWalde } from '@walde.ai/vue';
 
 const app = createApp(App);
-app.use(createWalde({ url: 'https://your-site-origin' }));
+app.use(router);
+app.use(createWalde({ url: window.location.origin, serviceWorker: false }));
 app.mount('#app');
 ```
 
+Keep `url: window.location.origin`: one build is served by every stage's site, and each site serves content, manifests, authentication and Cloud APIs from its own origin, so a literal URL would point every stage at one site. `serviceWorker: false` skips registering `/walde-sw.js`; pass `true` (or omit the option) only after copying `walde-sw.js` from `@walde.ai/vue` into `public/`.
+
 `useContent(key)` returns `{ content, isLoading, error }` reactive refs and refetches when the key changes. `useContentList()` returns the manifest as `{ contents, isLoading, error }`. `useArticle(slug)` finds the content entry whose key contains the slug and returns `{ article, isLoading, error }` with `article.body` rendered to HTML. `useArticles()` lists the site's native posts as `{ slug, name }` (custom-format posts are not articles); `useArticle` likewise resolves a slug to a native post only. The composables throw a `WaldeUsageError` when used outside a plugin scope.
+
+## Authentication
+
+When a site declares one or more user pools, `walde.auth()` targets the default pool and `walde.auth('staff')` targets a named pool. The SDK reads `/_walde/manifests/user-pools.json` from the site origin on first use, so the frontend never copies a Cognito pool ID, client ID, or region into configuration.
+
+Every pool signs users in by email only. `auth.user({ email })` takes `{ email }` and nothing else — there is no `username` or `id` selector in the browser. The SDK lowercases the email (locale-independent lowercase, without trimming) and sends it as the Cognito username, so `Ada@Example.com` and `ada@example.com` address the same account.
+
+Self sign-up accepts an optional display name through `profile({ name })` and nothing else. Custom attributes are admin-only and are written only by backend handlers or the CLI; never send custom attributes from the browser.
+
+Never put a password field in a Cloud API contract or send a user's password to a Cloud API handler. Sign-in uses Secure Remote Password (SRP) in the browser so the password never leaves the page, and the flows that establish a new password (`signUp`, `resetPassword`, `password(...).change()`, and `new-password-required`) send it directly from the browser to the identity provider over HTTPS.
+
+```typescript
+const auth = walde.auth();
+const ada = auth.user({ email: 'ada@example.com' });
+
+// Sign up, confirm, or resend a lost code
+await ada.password('StrongPassword1!').profile({ name: 'Ada Lovelace' }).signUp().resolve();
+await ada.code('482910').confirm().resolve();
+await ada.resendCode().resolve();
+
+// Sign in over SRP and branch on the four outcomes
+const signInResult = await ada.password('StrongPassword1!').signIn().resolve();
+if (signInResult.isOk()) {
+  const outcome = signInResult.unwrap();
+  if (outcome.status === 'signed-in') {
+    console.log(outcome.user.id, outcome.user.email, outcome.user.groups);
+  } else if (outcome.status === 'new-password-required') {
+    await outcome.password('PermanentPassword1!').set().resolve();
+  } else if (outcome.status === 'mfa-required') {
+    await outcome.code('123456').confirm().resolve();
+  } else if (outcome.status === 'mfa-setup-required') {
+    // Render outcome.uri as a QR code for an authenticator app, then verify
+    await outcome.code('123456').verify().resolve();
+  }
+}
+
+// Password recovery
+await ada.forgotPassword().resolve();
+await ada.code('193847').password('BrandNewPassword1!').resetPassword().resolve();
+
+// Signed-in session (tokens persist in localStorage and refresh automatically)
+const session = auth.session();
+const currentUser = await session.resolve(); // Result<Option<WaldeUser>, WaldeError>
+const unsubscribe = session.onChange((user) => {
+  // Fires on sign-in, sign-out, token refresh, and cross-tab session updates
+});
+await session.password({ current: 'OldPassword1!', next: 'NewPassword1!' }).change().resolve();
+const setup = (await session.mfa().setup().resolve()).unwrap(); // { secret, uri }
+await session.mfa().code('123456').enable().resolve();
+await session.mfa().disable().resolve();
+await session.signOut().resolve(); // Revokes this browser's session only
+```
+
+Every terminal chain resolves to `Result<T, WaldeError>`. Authentication failures arrive as `WaldeAuthFlowError` carrying a `reason` literal (`invalid-credentials`, `user-not-confirmed`, `password-reset-required`, `code-mismatch`, `code-expired`, `user-exists`, `invalid-password`, `sign-up-disabled`, `challenge-expired`, `session-expired`, `not-signed-in`, `mfa-not-enabled`, `too-many-requests`, `code-delivery-failed`, `invalid-parameter`) and a safe English `message` ready to display.
+
+Under `walde dev`, the local server speaks the same SRP protocol at `/_walde/auth/<pool>` and prints verification codes and password reset codes to the `[api]` stream (`Local auth (<pool>): verification code for <email> is <code>` and `Local auth (<pool>): password reset code for <email> is <code>`) instead of sending email.
+
+When calling Cloud APIs through `walde.cloud().api().<name>(...)`, the SDK reads the `apis` member of `/_walde/manifests/user-pools.json`, refreshes an active session token within five minutes of expiry, and sends `Authorization: Bearer <token>` automatically on the `GET` (no input) or `POST` (with input) request the call already uses. Public endpoints receive no token, multi-pool endpoints pick the first accepted pool with an active session in declaration order, and UI code writes no token-handling or header boilerplate.
+
+## Authentication in Vue components
+
+`useAuth()` gives a component the default pool's session as reactive state, next to the same `auth` chain shown above; `useAuth('staff')` does the same for a named pool, and a name the project does not declare does not compile. It works with or without the plugin: without one it uses a single shared `MakeWalde()` for the page.
+
+```vue
+<script setup lang="ts">
+import { useAuth } from '@walde.ai/vue';
+
+const { user, isAuthenticated, isLoading, error, inGroup, auth, redirectBack } = useAuth();
+
+async function signIn(email: string, password: string) {
+  const result = await auth.user({ email }).password(password).signIn().resolve();
+  if (result.isOk() && result.unwrap().status === 'signed-in') {
+    await redirectBack();
+  }
+}
+</script>
+
+<template>
+  <p v-if="isLoading">Loading...</p>
+  <p v-else-if="isAuthenticated">Signed in as {{ user?.email }}</p>
+  <AdminPanel v-if="inGroup('admin')" />
+</template>
+```
+
+The seven members: `user` (the `WaldeUser` or `null`; `user.id` is the stable key to store, `user.email` the sign-in email), `isAuthenticated`, `isLoading` (true only until the first session check finishes), `error` (the last failed session check, or `null`), `inGroup(name)` (accepts only the pool's group names), `auth` (sign-in, sign-up, session and sign-out; using it updates `user` everywhere), and `redirectBack()`. Every component reading the same pool shares one state.
+
+Protect client routes with `meta.auth` and one global guard. A route without `meta.auth` is public, and a child route inherits its parent's rule:
+
+```typescript
+import { authGuard } from '@walde.ai/vue';
+
+const routes = [
+  { path: '/login', component: SignIn },
+  { path: '/forbidden', component: Forbidden },
+  { path: '/orders', component: Orders, meta: { auth: true } },
+  { path: '/admin', component: Admin, meta: { auth: { groups: ['admin'] } } },
+  { path: '/staff', component: Staff, meta: { auth: { pool: 'staff' } } },
+  { path: '/support', component: Support, meta: { auth: { pool: 'staff', groups: ['support'] } } },
+];
+router.beforeEach(authGuard({ signIn: '/login', forbidden: '/forbidden' }));
+```
+
+`true` admits any signed-in user of the default pool, `groups` admits members of any listed group, and `pool` switches to a named pool; group names are checked against that pool at compile time. A signed-out visitor goes to `/login?redirect=<original path>`, a signed-in user outside the groups goes to `/forbidden`, and on the sign-in page `redirectBack()` returns to the original path, replacing the history entry, or to `/` when the `redirect` value is missing or not a path on this site.
+
+Route guards only shape the interface: anyone can read the bundle and call the API directly. The Cloud API's `auth` member is what protects the data, so declare the same rule there.
 
 ## Two platform behaviours to know
 
 First, the site is a single-page application behind a CDN fallback: any request to an unknown path returns the HTML of `index.html`, never JSON. Route unknown paths to a 404 page in your router instead of expecting the server to answer them.
 
 Second, assets live under the `_walde/assets` path prefix of the site origin. Reference uploaded assets with that prefix (`/_walde/assets/images/logo.png`), and remember that custom-format `image` and `file` field values arrive as strings beginning with `assets/`, which you resolve against the same prefix.
+
+A PDF asset also has preview images, served at `/_walde/assets/<key>.preview-<size>.jpg` in the sizes `240x240`, `720x720`, and `1200x1200`. Ask the SDK for one instead of building that address by hand: `walde.asset({ key: 'docs/catalogue.pdf' }).preview({ box: '720x720' }).resolve()` returns `{ box, url }` and makes no request, `walde.asset(part).previews()` does the same for every size when `part` is the `file` or `image` part of a post, and `walde.assets()` tells you from the asset manifest whether a preview is `pending`, `ready`, or `unavailable`. On an SDK version that predates the chain, append `.preview-720x720.jpg` to the asset's path: the address is the same on every version.

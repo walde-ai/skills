@@ -1,0 +1,171 @@
+# Admin SDK
+
+How Node scripts and custom tools manage sites, content, assets, cloud code, and site configuration through the admin side of `@walde.ai/sdk`. The CLI runs on the same chains, so anything a `walde` command does, a script can do too.
+
+## Creating the admin client
+
+`MakeWaldeAdmin` comes from `@walde.ai/sdk/node`. It needs one thing, a credentials provider: an object with `retrieve()`, which returns the signed-in user's `Credentials`, and `save(credentials)`, which stores refreshed ones. `walde login` writes the tokens to `~/.walde/credentials.json` (`credentials.<stage>.json` with `--stage`), so a script run by a logged-in user can read them from there:
+
+```typescript
+import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { Credentials, MakeWaldeAdmin } from '@walde.ai/sdk/node';
+import type { CredentialsProvider } from '@walde.ai/sdk/node';
+
+const file = join(homedir(), '.walde', 'credentials.json');
+
+const credentialsProvider: CredentialsProvider = {
+  async retrieve() {
+    const { accessToken, refreshToken, idToken } = JSON.parse(readFileSync(file, 'utf-8'));
+    return new Credentials(accessToken, refreshToken, idToken);
+  },
+  async save(credentials) {
+    writeFileSync(file, JSON.stringify(credentials, null, 2));
+  },
+};
+
+const admin = MakeWaldeAdmin({ credentialsProvider });
+```
+
+Every other field is optional. Without them the client reaches the same environment the CLI reaches without `--stage`: values come, in order, from the arguments, from a `walde.json` found walking up from the current directory, from `~/.walde/walde.json`, and from the SDK's built-in defaults. Pass `stage: 'beta'` to read `walde.beta.json` files instead, or pass `endpoint`, `wsEndpoint`, `clientId`, and `region` explicitly.
+
+The client refreshes the ID token on its own whenever it has five minutes or less left, through the refresh token, and hands the new tokens to `save`. `admin.credentials().get()` resolves to the current (refreshed if needed) `Credentials`, `admin.credentials().getToken()` to the ID token alone, and `admin.credentials().refresh()` forces a refresh. Never log in on behalf of the user: they run `walde login` themselves.
+
+A browser application uses `MakeWaldeAdmin` from `@walde.ai/sdk/browser-admin` instead. It requires all of `credentialsProvider`, `endpoint`, `wsEndpoint`, `clientId`, `region`, and `userPoolId`, and offers the read and configuration chains (sites, projects, formats, stores, environment) but no file-system operations: uploads, folder pushes, and downloads exist only on the Node client.
+
+## Results and errors
+
+Every chain ends in `.resolve()`, which never throws and returns a `Result`: check `isOk()` / `isErr()`, then `unwrap()` or `unwrapErr()`. Admin chains usually carry the server's message as the error, so print it verbatim. Navigation steps such as `admin.site({ id })` or `admin.site({ id }).environment()` only build the chain; resolving one directly is an error.
+
+```typescript
+const result = await admin.site({ id: siteId }).get().resolve();
+if (result.isErr()) {
+  console.error(result.unwrapErr());
+} else {
+  console.log(result.unwrap().state);
+}
+```
+
+## Sites
+
+```typescript
+const created = (await admin.sites().create({ name: 'my-site', region: 'eu-central-1', defaultLocale: 'it-it' }).resolve()).unwrap();
+const site = (await admin.site({ id: created.id }).ready({ timeoutMs: 300_000 }).resolve()).unwrap();
+const sites = (await admin.sites().list().resolve()).unwrap();
+```
+
+Creation is asynchronous: `create()` returns at once with the site in `UPDATE_REQUESTED`, and `ready({ timeoutMs })` polls with growing intervals until the site settles, answering an error when it reaches `ERROR` or the time runs out. `ready()` is the one wait for every site operation, deletion included: after `site({ id }).delete()` it waits for `DELETED`. A site's `url` and `defaultLocale` are `Option` values: test them with `isSome()`.
+
+`site({ id }).setDefaultLocale('it-it')` declares the primary language of a site that is `UPDATED`; it can be changed, never cleared. `site({ id }).addCustomDomain('www.example.com')` starts a custom domain, and once its DNS records are in place `site({ id }).associateCertificates()` checks and attaches its certificate, answering per domain whether it is `associated` and a `reason` (`associated-now`, `certificate-not-ready`, `certificate-not-found`, or `distribution-not-found`).
+
+Every locale code the platform accepts is in `LOCALE_CATALOGUE`, exported with the `Locale` type, the `isLocale(value)` guard, and `localeLabel(entry)`, which renders `Italiano · it-it`.
+
+`admin.projects().list()` lists the tenant's projects with their stages, and `admin.project({ id }).get()` reads one.
+
+## Content
+
+`content.md` covers the unified publish (`admin.contentRepo.publishContent`) and `setCustomContent`. Native posts also have key-based helpers on the site chain:
+
+```typescript
+await admin.site({ id: siteId }).setContent({
+  key: 'home/main',
+  name: 'Home page',
+  metadata: { title: 'Luminarie Palmiro' },
+  body: '# Hello',
+  locale: 'it-it',
+}).resolve();
+
+await admin.site({ id: siteId }).setContentFromFile({ path: markdownFilePath, locale: 'it-it' }).resolve();
+await admin.site({ id: siteId }).uploadContentsFromFolder({ path: 'content', locale: 'it-it' }).resolve();
+```
+
+`setContent` publishes a native post and supersedes the previous version when the key already exists, so a script never handles content ids. Without `locale` the SDK publishes in `en-us`, whatever the site's primary language; pass the locale every time. `admin.site({ id }).contents().list()` lists the site's posts.
+
+`admin.contentRepo.delete(siteId, { contentId })` soft-deletes a post: it leaves the site and every listing, and `admin.contentRepo.restore(siteId, { contentId })` puts it back by re-rendering its latest version in every locale. Publishing the key of a deleted post with `setContent` creates a new post. These two methods, like `publishContent`, return promises that reject with the server's message instead of a `Result`.
+
+### Formats
+
+A project's custom post formats are managed through `admin.formats({ projectId })`:
+
+```typescript
+const formats = admin.formats({ projectId });
+const recipe = (await formats.create({
+  name: 'Recipe',
+  fields: [
+    { friendlyName: 'Title', type: 'string', defaultValue: 'Untitled recipe' },
+    { friendlyName: 'Servings', description: 'How many it serves', type: 'number', defaultValue: 4 },
+    { friendlyName: 'Course', type: 'select', options: ['Starter', 'Main', 'Dessert'], defaultValue: '' },
+  ],
+}).resolve()).unwrap();
+
+const all = (await formats.list().resolve()).unwrap();
+await formats.edit({ formatId: recipe.id, name: 'Recipe', fields: [/* the full new field list */] }).resolve();
+await formats.delete({ formatId: recipe.id }).resolve();
+```
+
+A field carries `friendlyName`, `type`, `defaultValue`, and an optional `description`; a `reference` or `referenceList` field also names `referenceFormatId`, and a `select` field lists `options`. The server derives each field's camelCase `name` from its label. `edit` replaces the name and the whole field list. `list()` returns the custom formats in creation order, never the native one. The rules (field types, defaults, references) are in `content.md`; the server enforces them and a refusal arrives as the error message.
+
+## Assets, UI, and cache
+
+```typescript
+const asset = admin.site({ id: siteId }).asset({ key: 'images/logo.png' });
+await asset.upload({ path: './logo.png' }).resolve();
+await asset.rename({ to: 'images/brand-logo.png' }).resolve();
+await admin.site({ id: siteId }).asset({ key: 'images/brand-logo.png' }).delete().resolve();
+await admin.site({ id: siteId }).uploadAssetsFromFolder({ path: './assets' }).resolve();
+
+const manifest = (await admin.site({ id: siteId }).assets().resolve()).unwrap(); // { entries, basePath }
+
+await admin.site({ id: siteId }).uploadUiFromFolder({ path: './dev/ui/dist' }).resolve();
+const { invalidationId } = (await admin.site({ id: siteId }).invalidateCache().resolve()).unwrap();
+```
+
+`asset({ key }).upload(...)` takes the content type from the file extension and records the asset in the asset manifest; `rename` and `delete` update the manifest the same way. Uploads and UI pushes do not invalidate the CDN cache: call `invalidateCache()` afterwards, as `walde push` does. The asset chain also answers a PDF's preview addresses with `previews()` and `preview({ box })`, as `frontend.md` describes for the browser.
+
+## Cloud code
+
+`walde push` deploys cloud code through this chain, which a script can call directly:
+
+```typescript
+const pushed = await admin.site({ id: siteId }).cloud().tasks().directories({
+  tasks: ['dev/cloud/src/tasks'],
+  stores: 'dev/cloud/src/stores',
+  userPools: 'dev/cloud/src/user-pools',
+}).push().resolve();
+```
+
+`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It returns once the platform accepts the deploy: the result lists `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), and `authSummary`, but not the deploy's outcome. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
+
+## Stores, user pools, and the environment
+
+The store browser chain, `admin.site({ id }).stores()`, is described in `backend.md` under "Browsing and editing from the admin SDK".
+
+`admin.site({ id }).userPools().resolve()` lists the site's deployed pools. `admin.site({ id }).userPool({ name: 'users' })` administers one pool's users without a handler, as `walde user` does:
+
+```typescript
+const pool = admin.site({ id: siteId }).userPool({ name: 'users' });
+await pool.user({ email: 'ada@example.com' }).profile({ name: 'Ada Lovelace' }).groups('editor').create().resolve();
+await pool.user({ email: 'ada@example.com' }).group('admin').add().resolve();
+await pool.user({ email: 'ada@example.com' }).disable().resolve();
+const firstPage = (await pool.users().resolve()).unwrap();
+```
+
+The verbs are `create`, `group(name).add()` / `.remove()`, `disable`, `enable`, `resetPassword`, and `delete`; `users().cursor(c)` pages the listing. As in handlers, no operation accepts a password.
+
+The site environment chain sets what handlers read through `WaldeEnv` (see `backend.md`, "Configuration and secrets"):
+
+```typescript
+const env = admin.site({ id: siteId }).environment();
+await env.variable('SHIPPING_BASE_URL').set({ value: 'https://api.shipping.example' }).resolve();
+await env.secret('SHIPPING_API_TOKEN').set({ value: token }).resolve();
+await env.ready({ timeoutMs: 60_000 }).resolve();
+const current = (await env.get().resolve()).unwrap();
+await env.variable('SHIPPING_REGION').delete().resolve();
+```
+
+Saved values reach every Cloud API Lambda of the site on their own; `ready` waits until they have. `propagate()` pushes the current values again, and `rotateKey()` rotates the key that encrypts the site's secrets. Secret values are never returned by a read.
+
+## Usage
+
+`admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, and the plan's allowances), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.

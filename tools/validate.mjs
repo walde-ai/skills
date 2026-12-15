@@ -155,7 +155,8 @@ for (const absolute of markdownFiles) {
 
 // ------------------------------------------------------------------ //
 // Rule 4 — every relative .md reference inside a skill's markdown
-//          resolves to an existing file.
+//          resolves to an existing file. Code fences are skipped: they
+//          hold example commands over the customer's own files.
 // ------------------------------------------------------------------ //
 
 const REFERENCE_PATTERN = /[A-Za-z0-9._/-]+\.md/g;
@@ -164,7 +165,7 @@ for (const skill of skillFolders) {
   for (const absolute of collectMarkdownFiles(skillDir, [])) {
     const file = relative(PKG_ROOT, absolute);
     const content = readFileSync(absolute, 'utf8');
-    const stripped = content.replace(/https?:\/\/\S+/g, '');
+    const stripped = content.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, '').replace(/https?:\/\/\S+/g, '');
     for (const match of stripped.matchAll(REFERENCE_PATTERN)) {
       const reference = match[0].replace(/^\.\//, '');
       if (reference.startsWith('..')) {
