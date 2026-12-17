@@ -119,7 +119,40 @@ await session.mfa().disable().resolve();
 await session.signOut().resolve(); // Revokes this browser's session only
 ```
 
-Every terminal chain resolves to `Result<T, WaldeError>`. Authentication failures arrive as `WaldeAuthFlowError` carrying a `reason` literal (`invalid-credentials`, `user-not-confirmed`, `password-reset-required`, `code-mismatch`, `code-expired`, `user-exists`, `invalid-password`, `sign-up-disabled`, `challenge-expired`, `session-expired`, `not-signed-in`, `mfa-not-enabled`, `too-many-requests`, `code-delivery-failed`, `invalid-parameter`) and a safe English `message` ready to display.
+Every terminal chain resolves to `Result<T, WaldeError>`. Authentication failures arrive as `WaldeAuthFlowError` carrying a `reason` literal (`invalid-credentials`, `user-not-confirmed`, `password-reset-required`, `code-mismatch`, `code-expired`, `user-exists`, `invalid-password`, `sign-up-disabled`, `challenge-expired`, `session-expired`, `not-signed-in`, `mfa-not-enabled`, `too-many-requests`, `code-delivery-failed`, `invalid-parameter`, and for Google sign-in `oauth-state-mismatch`, `oauth-denied`, `oauth-exchange-failed`) and a safe English `message` ready to display.
+
+### Google sign-in
+
+A pool that declares a Google identity provider (see [backend.md](backend.md#user-pools)) also signs users in with Google. Google sign-in is a full-page redirect: `signIn` leaves the page, and the browser comes back to the pool's `oauthCallbackPath` (`/auth/callback` by default), a route of your own application that calls `completeSignIn`.
+
+```typescript
+const google = walde.auth('members').google();
+
+// On the sign-in page: true when the pool offers Google
+const availability = await google.available().resolve();
+const offersGoogle = availability.isOk() && availability.unwrap();
+
+// The button: navigates to Google, resolving only to an error when it cannot
+const started = await google.signIn({ redirect: '/account' }).resolve();
+if (started.isErr()) {
+  console.error(started.error.message); // pool missing or without Google, not a browser, bad redirect
+}
+
+// On the /auth/callback route
+const completed = await google.completeSignIn().resolve();
+if (completed.isOk()) {
+  const { user, redirect } = completed.unwrap(); // redirect is '/account', or '/' when none was given
+  router.replace(redirect);
+} else {
+  // WaldeAuthFlowError: oauth-denied (cancelled or refused), oauth-state-mismatch, oauth-exchange-failed
+}
+```
+
+`redirect` must be a path on this site, such as `/account`; anything else is refused before navigating. After `completeSignIn` the session is an ordinary one: it refreshes, signs out, and authenticates Cloud API calls exactly as a password session does.
+
+A Google account joins the user of the same email: one email is one user, whether it first signed in with Google or with a password. Signing up with a password for an email that already exists, including one created by Google sign-in, fails with `user-exists`; such a user adds a password through the password reset (`forgotPassword()`, then `code(...).password(...).resetPassword()`).
+
+Under `walde dev` no request reaches Google: `signIn` opens a local page that states it simulates Google and asks for the email and name Google would report, and whether Google verified the email. It links the account in the local pool as the deployed pool would, then returns to the callback route.
 
 Under `walde dev`, the local server speaks the same SRP protocol at `/_walde/auth/<pool>` and prints verification codes and password reset codes to the `[api]` stream (`Local auth (<pool>): verification code for <email> is <code>` and `Local auth (<pool>): password reset code for <email> is <code>`) instead of sending email.
 
@@ -151,6 +184,43 @@ async function signIn(email: string, password: string) {
 ```
 
 The seven members: `user` (the `WaldeUser` or `null`; `user.id` is the stable key to store, `user.email` the sign-in email), `isAuthenticated`, `isLoading` (true only until the first session check finishes), `error` (the last failed session check, or `null`), `inGroup(name)` (accepts only the pool's group names), `auth` (sign-in, sign-up, session and sign-out; using it updates `user` everywhere), and `redirectBack()`. Every component reading the same pool shares one state.
+
+For a complete sign-in page, `useAuthPreset()` (or `useAuthPreset('members')`) returns the same `user`, `isAuthenticated`, `isLoading`, and `error`, plus `hasGoogle` and one action per flow. It renders nothing: the page owns the markup.
+
+```vue
+<script setup lang="ts">
+import { useAuthPreset } from '@walde.ai/vue';
+
+const { isLoading, error, hasGoogle, signInWithPassword, signInWithGoogle, signUp, confirmSignUp,
+  requestPasswordReset, resetPassword, signOut } = useAuthPreset('members');
+
+async function submit(email: string, password: string) {
+  const outcome = await signInWithPassword(email, password); // the SDK's sign-in outcome, or null
+  if (outcome?.status === 'mfa-required') {
+    // continue with outcome.code(totp).confirm()
+  }
+}
+</script>
+
+<template>
+  <button v-if="hasGoogle" :disabled="isLoading" @click="signInWithGoogle()">Continue with Google</button>
+  <p v-if="error">{{ error.message }}</p>
+</template>
+```
+
+The callback route's component completes the sign-in on mount and navigates to the redirect `signInWithGoogle` stored:
+
+```typescript
+import { onMounted } from 'vue';
+import { useAuthPreset } from '@walde.ai/vue';
+
+const { error, completeGoogleSignIn } = useAuthPreset('members');
+onMounted(async () => {
+  await completeGoogleSignIn(); // false, with error set, when the sign-in failed
+});
+```
+
+Every action clears `error` when it starts, sets `isLoading` while it runs, and on failure sets `error` and resolves to `false` (`null` for `signInWithPassword`). `signUp(email, password, { name })`, `confirmSignUp(email, code)`, `requestPasswordReset(email)`, and `resetPassword(email, code, newPassword)` resolve to `true` on success. `signInWithGoogle()` without an argument returns to the `redirect` query the route guard set, and `hasGoogle` is `false` for a pool without Google. The composable needs a pool, not the backend auth preset.
 
 Protect client routes with `meta.auth` and one global guard. A route without `meta.auth` is public, and a child route inherits its parent's rule:
 

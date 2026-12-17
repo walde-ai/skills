@@ -8,7 +8,7 @@ The path from zero to a running, deployed Walde project.
 walde login
 ```
 
-Interactive prompts ask for email and password. This is the user's step, not yours: never run `walde login` on behalf of the user, ask the user to run it themselves. Once they have, you are free to use the CLI. Credentials are stored in `~/.walde/credentials.json` (stage-qualified when `--stage` is set); never commit them to version control.
+Interactive prompts ask for email and password. When Walde created the account or reset its password, the sign-in asks for a new password first. This is the user's step, not yours: never run `walde login` on behalf of the user, ask the user to run it themselves. Once they have, you are free to use the CLI. Credentials are stored in `~/.walde/credentials.json` (stage-qualified when `--stage` is set); never commit them to version control.
 
 ## 2. Create the project
 
@@ -21,15 +21,17 @@ walde project create [--name <name>] [--site-id <siteId>] [--create-site <name>]
 Provisioning is asynchronous: the command prints the project ID and returns. Then initialise the local workspace with:
 
 ```bash
-walde init <project-id>
+walde init <project-id> [--confirm] [--skip-install]
 ```
 
 ## 3. What walde init creates
 
-`walde init` seeds a minimal `walde.json` carrying the project ID, polls the backend until the project reaches the `ACTIVE` state, and prompts interactively for the UI configuration, offering these defaults: `workingDirectory=./dev/ui`, `distFolder=dist`. It then scaffolds the workspace:
+`walde init <project-id>` shows the workspace configuration it is about to write (build command `npm install && npm run build`, working directory `./dev/ui`, dist folder `dist`) and asks for one confirmation. It then writes `walde.json`, scaffolds the workspace, and installs the npm dependencies of `dev/cloud` and `dev/ui`, so `walde dev` and `walde push` work right away:
 
-- `dev/cloud/src/tasks`, `dev/cloud/src/contracts`, `dev/cloud/src/domain`, and `dev/cloud/src/infra` — the cloud package: one task per file in `tasks` (legacy `dev/cloud/src/apis` workspaces continue to work), zod schemas and inferred types in `contracts`, business logic in `domain`, adapters in `infra`
+- `dev/cloud/src/tasks`, `dev/cloud/src/contracts`, `dev/cloud/src/domain`, and `dev/cloud/src/infra` — the cloud package: one task per file in `tasks` (legacy `dev/cloud/src/apis` workspaces continue to work), zod schemas and inferred types in `contracts`, business logic in `domain`, adapters in `infra`. Its `package.json` declares `@walde.ai/sdk`, `zod`, and `@types/node`, so tasks can import Node.js built-ins such as `node:crypto` and `node:fs`.
 - `dev/ui` — a Vue 3 + Vite application with TypeScript, a `dev` script that runs Vite, and a `build` script that type-checks with `vue-tsc` before bundling; its Vite config proxies `/_walde/api` requests to the local server, and `dev/ui/types/walde-cloud-api/index.d.ts` carries the auto-managed `WaldeApiRegistry` augmentation
+
+Pass `--confirm` to skip the confirmation; it is required when no terminal is attached, as in a script or an agent's shell. `--skip-install` leaves the installs out, for example offline; run `npm install` in `dev/cloud` and `dev/ui` before `walde dev`. A failed install keeps the scaffold, exits with code 1, and prints the commands that finish it, such as `cd dev/ui && npm install`. Run without a project ID, `walde init` reads the `projectId` of an existing `walde.json`, waits until the project is `ACTIVE`, and prompts for each UI setting, offering the same defaults.
 
 ## 4. The walde.json shape
 
@@ -40,14 +42,14 @@ After `walde init`, the file has its full form:
   "apiVersion": "2026-04-14",
   "projectId": "my-project-id",
   "ui": {
-    "buildCommand": "npm run build",
+    "buildCommand": "npm install && npm run build",
     "workingDirectory": "./dev/ui",
     "distFolder": "dist"
   }
 }
 ```
 
-`projectId` links the workspace to the project. `ui.buildCommand` is the shell command that builds the UI; set it to `null` to skip the build step. `ui.workingDirectory` is where the build runs, relative to the project root. `ui.distFolder` is the output directory inside the working directory. Content and assets live in the platform (managed through the hub, the CLI publish commands, or the SDK), not in `walde.json`. Commit `walde.json` to version control.
+`projectId` links the workspace to the project. `ui.buildCommand` is the shell command that builds the UI; it installs the UI dependencies first because `walde push` also runs in a fresh clone, where `dev/ui/node_modules` does not exist. Set it to `null` to skip the build step and upload a `dist` folder you built yourself. `ui.workingDirectory` is where the build runs, relative to the project root. `ui.distFolder` is the output directory inside the working directory. Content and assets live in the platform (managed through the hub, the CLI publish commands, or the SDK), not in `walde.json`. Commit `walde.json` to version control.
 
 ## 5. The local development loop
 
@@ -69,4 +71,4 @@ The Vite dev server proxies requests to `/_walde/api` to the local server, so fr
 walde push [--target <stageName>] [--site-id <siteId>] [--no-cache-invalidation]
 ```
 
-`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle. When `dev/cloud/package.json` exists it first installs the cloud package dependencies (a type-checked UI build resolves its contracts' imports, such as zod, from `dev/cloud/node_modules`), syncs the user pool registries, and type-checks the cloud code. It then builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}`, invalidates the CDN cache (unless `--no-cache-invalidation` is set), and pushes the cloud code from `dev/cloud/src/tasks`, `apis`, `stores`, and `user-pools`. A failed step stops the push before anything uploads. Each step prints progress with timing.
+`push` resolves the target site from the project's stages (`--target`, default `prod`) or directly from `--site-id`, then runs the full cycle. When `dev/cloud/package.json` exists it first installs the cloud package dependencies (a type-checked UI build resolves its contracts' imports, such as zod, from `dev/cloud/node_modules`), syncs the user pool registries, and type-checks the cloud code. It then builds the UI with `ui.buildCommand`, uploads the files from `{workingDirectory}/{distFolder}` (a missing folder stops the push with a message naming `ui.buildCommand`), invalidates the CDN cache (unless `--no-cache-invalidation` is set), and pushes the cloud code from `dev/cloud/src/tasks`, `apis`, `stores`, and `user-pools`. A failed step stops the push before anything uploads. Each step prints progress with timing.

@@ -1,12 +1,24 @@
 # walde CLI reference
 
-Command reference for builder workflows. The binary is `walde`. Every command exits with code 0 on success and 1 on any failure (a validation, authentication, API, or system error); declining a confirmation prompt exits with 0. Commands that act on a site resolve it the same way: `--site-id <siteId>` wins; otherwise `--target <stageName>` selects a stage of the project in the nearest `walde.json`, and the default stage is `prod`.
+Command reference for builder workflows. The binary is `walde`. Every command exits with code 0 on success and 1 on any failure (a validation, authentication, API, or system error); declining a confirmation prompt exits with 0. Without a terminal (in a script or CI job), a command that would ask for confirmation exits with 1 and asks for `--confirm` instead; a command that would ask for a value reads it from the next line piped on stdin and, when there is none, exits with 1 naming the flag that supplies it (for example `walde login --user <email>`). Commands that act on a site resolve it the same way: `--site-id <siteId>` wins; otherwise `--target <stageName>` selects a stage of the project in the nearest `walde.json`, and the default stage is `prod`.
 
 ## Environments and credentials
 
 By default the CLI talks to the Walde platform with no configuration. Every command accepts the global `--stage <name>` option, which selects a named configuration: the CLI reads `walde.<name>.json` from the workspace or from `~/.walde/`, and keeps the credentials of that configuration apart, in `~/.walde/credentials.<name>.json`. Customers do not need it unless Walde gives them a stage name.
 
-`walde login [--user <email>]` authenticates interactively with email and password and stores the tokens in `~/.walde/credentials.json`. `walde credentials get` prints the stored access, refresh, and ID tokens; `walde credentials get-token` prints only the ID token, ready for a script; `walde credentials refresh` exchanges the refresh token for fresh tokens. A credentials file written by the Walde platform inside an agent container (marked `"kind": "run"`) holds a self-refreshing run token: commands renew it through the platform when it nears expiry, so `walde` keeps working for the container's whole lifetime. Never run `walde login` against such a file.
+`walde login [--user <email>] [--password-stdin [--new-password-stdin]]` authenticates with email and password and stores the tokens in `~/.walde/credentials.json`, readable by its owner only. It prompts for what the flags do not give; in a script, pass `--user <email> --password-stdin` and pipe the password, for example `printf '%s' "$WALDE_PASSWORD" | walde login --user ada@example.com --password-stdin` (one trailing newline is dropped).
+
+An account Walde created, or whose password Walde reset, signs in the first time with a temporary password and must set a new one: at least 8 characters with a lowercase letter, an uppercase letter, and a digit. The prompt asks for it; in a script, pipe two lines, the temporary password and the new password, and add `--new-password-stdin`:
+
+```console
+$ printf '%s\n%s\n' "$TEMPORARY_PASSWORD" "$NEW_PASSWORD" | walde login --user ada@example.com --password-stdin --new-password-stdin
+Password changed
+Authentication successful
+```
+
+When the account did not ask for a new password, the command prints `No password change was needed` instead of `Password changed`, and the password stays as it was. Without `--new-password-stdin`, an account that must set a new password fails with a message that says so; a second line on stdin without the option, or a third line, is refused before any sign-in. A temporary password expires if unused: the command then says so, and only Walde can issue a new one. An account that asks for MFA cannot sign in with the CLI: the command says so and exits with 1.
+
+`walde credentials get` prints the stored access, refresh, and ID tokens; `walde credentials get-token` prints only the ID token, ready for a script; `walde credentials refresh` exchanges the refresh token for fresh tokens. A credentials file written by the Walde platform inside an agent container (marked `"kind": "run"`) holds a self-refreshing run token: commands renew it through the platform when it nears expiry, so `walde` keeps working for the container's whole lifetime. Never run `walde login` against such a file.
 
 ## Project management
 
@@ -18,7 +30,7 @@ By default the CLI talks to the Walde platform with no configuration. Every comm
 
 ## Workspace management
 
-`walde init [<project-id>] [--path <path>]` initialises a workspace as described in the getting-started file of this skill. With a project ID it seeds a minimal `walde.json` and scaffolds the workspace; without one it expects an existing `walde.json` that already carries a `projectId`.
+`walde init [<project-id>] [--path <path>] [--skip-install] [--confirm]` initialises a workspace as described in the getting-started file of this skill. With a project ID it writes `walde.json` with the default UI settings after one confirmation and scaffolds the workspace; without one it expects an existing `walde.json` that already carries a `projectId` and prompts for the UI settings. Both forms then run `npm install` in `dev/cloud` and `dev/ui`, unless `--skip-install` is given; a failed install keeps the workspace, exits with 1, and prints the `cd <folder> && npm install` commands that finish it. `--confirm` skips the confirmation and, without a project ID, takes the default UI settings instead of prompting; without a terminal (a script, CI, or an agent shell) the command exits with 1 and asks for `--confirm`.
 
 `walde dev [--path <path>]` checks the cloud code (see `walde push` below), syncs the user pool registries, and then starts three processes: the local cloud API server on `http://localhost:3001`, the Vite dev server of `dev/ui`, and a TypeScript watcher over `dev/cloud`. Their output streams with an `[api]` prefix (server and watcher) or a `[ui]` prefix; the watcher prints only errors, and its exit never stops the session. A failed check prints each finding under `[api]` and stops before any server starts. `--path` selects the workspace root; by default the command walks up from the current directory to the nearest one. `walde dev start` is the same command.
 
@@ -41,13 +53,13 @@ $ walde site associate-certificates --id my-site-id
   Some domains are still pending. Wait for DNS propagation and retry.
 ```
 
-`walde site delete [--id <id>] [--name <name>] [--confirm] [--wait <timeout-seconds>]` deletes a site and its resources. The platform refuses while any store or user pool of the site has termination protection enabled: the command prints the refusal, which starts with `site/protected-resources:`, lists every protected store and user pool, and names the steps that lift the protection. Once the delete is accepted, the site's stores and user pools leave with it.
+`walde site delete [--id <id>] [--name <name>] [--confirm] [--wait <timeout-seconds>]` deletes a site and its resources. The platform refuses while any store or user pool of the site has termination protection enabled: the command prints the refusal, which starts with `site/protected-resources:`, lists every protected store and user pool, and names the steps that lift the protection. Once the delete is accepted, the site's stores and user pools leave with it. Deleting a site that is already deleted changes nothing: the command says so and exits with 0.
 
 Every site command that takes `--id` and `--name` shows an interactive site selection when neither is given.
 
 ## Deployment
 
-`walde push [--target <stageName>] [--site-id <siteId>] [--no-cache-invalidation]` runs the full build-and-deploy cycle described in the getting-started file of this skill. When `dev/cloud/package.json` exists, it first installs the cloud package dependencies, syncs the user pool registries, and type-checks the cloud code; then it builds the UI, uploads it, invalidates the CDN cache, and pushes the cloud code. A failed step stops the push before anything uploads, and a failed build or install prints the tail of the failing command's output.
+`walde push [--target <stageName>] [--site-id <siteId>] [--no-cache-invalidation]` runs the full build-and-deploy cycle described in the getting-started file of this skill. When `dev/cloud/package.json` exists, it first installs the cloud package dependencies, syncs the user pool registries, and type-checks the cloud code; then it builds the UI, pushes the cloud code and waits for the platform to apply it, uploads the UI, and invalidates the CDN cache. A failed step stops the push and exits 1, and a failed build or install prints the tail of the failing command's output. Because the cloud code goes first, a cloud code deploy the platform refuses or fails stops the push before the UI uploads, so the site keeps serving what it served before.
 
 The type check makes two passes over `dev/cloud`. The first finds store access written for an earlier SDK release and prints each line as `dev/cloud/src/<file>:<line>: <instruction>`, with the exact replacement to write. The second runs the cloud package's own TypeScript compiler, which must be a devDependency of `dev/cloud`, with `dev/cloud/tsconfig.json`. The compiler is also what refuses a store operation that the handler's `permissions` do not grant:
 
@@ -59,23 +71,125 @@ $ walde push
 
 When a store's current schema uses constructs that cannot export to JSON Schema (such as `.transform()` or `z.date()`), the push succeeds and prints one warning per affected store. When the project declares user pools, the push prints the `Auth summary (<defaultPool>):` below the cloud code step.
 
+Once the platform has applied the cloud code, the push prints what the deploy changed under the cloud code step:
+
+```text
+$ walde push
+✓ Building UI... (18.204s)
+✓ Pushing cloud code... (21.407s)
+  Cloud code deploy 4ewrx3mq8jyzfllaexuaw-deploy-1797374640113 completed: 4 tasks deployed · 1 store created
+✓ Pushing UI... (9.516s)
+✓ Invalidating cache... (1.002s)
+```
+
 `walde ui push [--path <directory>] [--site-id <siteId>] [--target <stageName>] [--no-cache-invalidation]` uploads the built UI files from a directory, defaulting to the one configured in `walde.json`, and invalidates the CDN cache.
 
-`walde cloud push [--site-id <siteId>] [--target <stageName>] [--path <cloudSrcDir>]` deploys only the cloud code: it installs the cloud package dependencies, syncs the user pool registries, type-checks, and pushes `tasks/`, legacy `apis/`, `stores/`, and `user-pools/` from the cloud source directory (default `dev/cloud/src`; a missing directory means none). The push returns once the platform accepts the deploy, which then runs asynchronously. A deploy the platform refuses (a protected store removed, a changed partition key, a name that collides with a table the platform did not create) changes nothing and records `STORE_DEPLOY_REFUSED` with its reason in the site's events; fix the declaration and push again.
+`walde cloud push [--site-id <siteId>] [--target <stageName>] [--path <cloudSrcDir>]` deploys only the cloud code: it installs the cloud package dependencies, syncs the user pool registries, type-checks, and pushes `tasks/`, legacy `apis/`, `stores/`, and `user-pools/` from the cloud source directory (default `dev/cloud/src`; a missing directory means none). `walde push` and `walde cloud push` both wait until the platform has applied the cloud code, usually 10 to 30 seconds, and print `✓ Pushing cloud code...` only then. A deploy the platform refuses applies nothing of the push, not even unrelated task changes, and the command exits 1 with the reason and what to do:
+
+```text
+$ walde cloud push
+✗ Pushing cloud code... The platform refused the cloud code deploy, so nothing in this push was applied. [store/protected-removal] Store "notes" has termination protection enabled and cannot be removed by a push. ...
+  Read this deploy again with: walde cloud deploy status 4ewrx3mq8jyzfllaexuaw-deploy-1797374461832
+```
+
+The refusal reasons are a protected store or user pool removed (`store/protected-removal`, `user-pool/protected-removal`; turn protection off, push, then remove the file and push again), a changed partition key, a changed or newly required user pool attribute, a name that collides with a resource the platform did not create, and `deploy/busy`: deploys of one site run one at a time, and a push made while another deploy runs waits for it, but one still running after two minutes refuses the push; push again. A deploy that fails, or reports no outcome within ten minutes, also exits 1. On a platform version that cannot report the outcome, the push succeeds with a warning that it cannot confirm the cloud code was applied; check the site if it does not change.
+
+`walde cloud deploy list [--limit <n>] [--site-id <siteId>] [--target <stageName>]` prints a site's latest cloud code deploys, newest first (10 by default, 50 at most): each deploy's id, its state (`Completed`, `Refused`, `Failed`, `In progress`, or `No outcome recorded` for one still pending fifteen minutes after its request) with the request time in UTC and the duration, and one line with what it changed or why it stopped. `walde cloud deploy status [<deploy-id>] [--site-id <siteId>] [--target <stageName>]` prints one deploy, the latest without an id:
+
+```text
+$ walde cloud deploy status
+Site: Bonanno Rappresentanze (prod)
+
+Deploy     4ewrx3mq8jyzfllaexuaw-deploy-1797374461832
+State      Refused
+Requested  2026-12-16 09:41:03 UTC
+Finished   2026-12-16 09:41:06 UTC
+Reason     store/protected-removal (store: notes)
+
+[store/protected-removal] Store "notes" has termination protection enabled and cannot be removed by a push. ...
+```
+
+A completed deploy prints `Changes    4 tasks deployed · 1 store created`, a failed one `Stage      <stage>` and the message. Both commands exit 0 whatever the state, and 1 for an unknown site or deploy id, an invalid `--limit`, or a site with no deploy yet. Without `--site-id` they need a workspace.
 
 `walde cloud api push [--site-id <siteId>] [--target <stageName>] [--path <directory>]` is the legacy alias for `walde cloud push`. With `--path`, it deploys that single handler directory together with its sibling `stores` and `user-pools` directories.
 
 `walde cache invalidate [--site-id <siteId>] [--target <stageName>]` invalidates the CDN cache for a site without deploying anything.
 
+`walde cloud error <errorId> [--site-id <siteId>] [--target <stageName>] [--json]` finds the failure behind the error id a deployed task's `500 Internal error (error id <id>)` answer carried, searching the last 30 days. The site resolves as for `walde push`. With `--json` the record prints alone as JSON.
+
+```text
+$ walde cloud error Bx7c1hzGliAEJ0Q=
+✓ Error Bx7c1hzGliAEJ0Q= on site k3v9q2m7xw1p0zr8t4yb
+
+  When:     2026-12-16 11:59:59 UTC
+  Task:     checkout-api (api)
+  Outcome:  Task failed
+  Error:    Error: connect ECONNREFUSED 10.0.3.7:5432
+
+    Error: connect ECONNREFUSED 10.0.3.7:5432
+        at handler (/var/task/index.js:2:41157)
+
+  Duration: 214 ms
+```
+
+A task the platform refused to run shows `Outcome:  Task misconfigured` and a `Reason:` line, and no stack or duration. It exits 0 when found. When no failure carries the id, it prints `✗ No task failure of site <siteId> carries error id <id> in the last 30 days.` and a hint on standard error and exits 1, also with `--json`: a failure's line takes a few seconds to become searchable, so retry shortly after the failure, then send the id to Walde support. An id outside 1 to 128 characters of letters, digits, and `+ / = _ . : -` is refused before any request; every other refusal prints `✗ Error: <message>` and exits 1. `member` users cannot look errors up.
+
+### Deploy history
+
+Every push to a stage branch, every project's first deploy, and every restore is a deployment of one commit to one stage, and the platform records each one. `walde deploy` reads that history and deploys any recorded commit to any stage. Each command takes the project from `--project <projectId>`, else from the `walde.json` workspace, and `--target <stage>` must name one of the project's stages. Times print in the machine's local time.
+
+`walde deploy list [--project <projectId>] [--limit <n>] [--before <commit>] [--json]` lists the project's commits, newest first (20 by default, 50 at most), with one column per stage:
+
+```text
+$ walde deploy list
+Project: Bonanno Rappresentanze
+
+COMMIT    MESSAGE                      STAGING          PROD
+9f3c2a1   Add pricing page hero        16 Dec 10:32 *   —
+e12a8c4   Newsletter task: store sub…  15 Dec 18:10     15 Dec 18:20 ✗
+77d1f05   Update brand colours         15 Dec 17:41     15 Dec 17:42 *
+
+* what the environment shows now   ✗ failed
+3 of 14 commits. Older: walde deploy list --before 77d1f05
+```
+
+A cell holds when the deployment finished, or for a failed one when it was requested followed by `✗`; `in progress` while one runs; `—` when the commit never went to that stage. `*` marks what the stage shows now. The last line is left out on the last page. A project with no recorded commit prints `No changes recorded yet. The next push to a stage branch records them.` `--json` prints the payload as the API answers it. With `--target <stage>` it lists that stage's deployments instead (columns `COMMIT`, `MESSAGE`, `STATE`, `REQUESTED`, `DURATION`, `TRIGGER`, where the trigger is `push`, `initial`, or `restore`), and `--before` takes the deployment id the last line prints.
+
+`walde deploy restore <commit> --target <stage> [--project <projectId>] [--yes]` builds and deploys one recorded commit, given as 4 to 40 of its hexadecimal characters, to the stage's site. The stage's branch does not move: the next push to it deploys the branch head again. Store data and environment values are not touched. The command shows what changes, asks for the stage name, and waits for the outcome:
+
+```text
+$ walde deploy restore c0d4e77 --target prod
+prod serves   77d1f05 Update brand colours
+It will serve c0d4e77 Blog index paginates by 12
+1 commit leaves prod. Store data and environment values stay as they are.
+Branch prod does not move: the next push to prod deploys it again.
+Type the environment name to confirm: prod
+Deploying c0d4e77 to prod… completed in 1 min 4 s
+```
+
+The third line counts the listed commits between the one the stage shows and the target, and is left out when the target is newer. `--yes` skips the question; without a terminal the command requires it. A failed deployment prints `failed after <duration>`, the reason (such as `ui-build: npm ci exited with code 1`), and the `walde deploy status <deploymentId> --target <stage>` command that reads it again. A refusal prints `refused` and the platform's reason, for example `deploy/busy` while the stage has a deployment in progress (wait for it to end) or `deploy/ambiguous-change` when the short id matches several commits (give more characters). Only a completed deployment exits 0; a refusal, a failure, a wrong stage name, and any error exit 1. `member` users cannot deploy.
+
+`walde deploy status [<commit|deploymentId>] [--target <stage>] [--project <projectId>]` reads what a stage shows now, a commit's latest deployment there, or one deployment. Without `--target` it prints one block per stage, headed by the stage's name:
+
+```text
+$ walde deploy status --target prod
+Commit       c0d4e77 Blog index paginates by 12
+Deployed     17 Dec 2026, 11:21 · 1 min 4 s · restore
+UI           published
+Cloud code   4 tasks deployed
+```
+
+A failed deployment prints `Failed` and `Reason`, a running one `In progress  since <time> · <trigger>`, and a stage with nothing deployed `Nothing recorded yet`. `Cloud code` is what the deployment's cloud code deploy changed (`none` when it pushed no cloud code); `walde cloud deploy status <deploy-id>` shows its detail. The command exits 0 for any recorded state and 1 on an error.
+
 ## Cloud code scaffolding
 
-`walde task create --name <Name> --kind <kind> [--target-path <path>]` scaffolds a new task in `dev/cloud/src/tasks/` (only `--kind api` is supported today), along with its contracts file under `dev/cloud/src/contracts/` and an entry in `dev/ui/types/walde-cloud-api/index.d.ts`. `--name` takes the PascalCase class name (`ContactForm`); the kebab-case file name and camelCase registry key derive from it. The command also adds `zod` to `dev/cloud/package.json` when missing.
+`walde task create --name <Name> --kind <kind> [--target-path <path>]` scaffolds a new task in `dev/cloud/src/tasks/` (only `--kind api` is supported today), along with its contracts file under `dev/cloud/src/contracts/` and an entry in `dev/ui/types/walde-cloud-api/index.d.ts`. `--name` takes the PascalCase class name (`ContactForm`); the kebab-case file name and camelCase registry key derive from it. `Ping` and `Sping` are refused, because API Gateway reserves `/ping` and `/sping`. The command also adds `zod` to `dev/cloud/package.json` when missing.
 
 `walde api create --name <Name> [--target-path <path>]` is the legacy alias for `walde task create --kind api`. It writes to `dev/cloud/src/apis/` when `apis/` exists and `tasks/` does not, otherwise to `dev/cloud/src/tasks/`. See the backend file of this skill for what the scaffold contains.
 
 `walde store create --name <Name> [--target-path <path>]` scaffolds a document store at `dev/cloud/src/stores/<kebab-name>.ts` with default settings (termination protection enabled, partition key `id`, any document shape). `--name` takes the PascalCase name with or without the `Store` suffix (`Leads` and `LeadsStore` both create `leads.ts` exporting `LeadsStore`); the command refuses to overwrite an existing file. The next `walde push` creates the store's table. See the backend file of this skill for store settings, schema versions, and handler grants.
 
-`walde user-pool create --name <Name> [--default] [--target-path <path>]` scaffolds a user pool at `dev/cloud/src/user-pools/<kebab-name>.ts` and updates both generated user pool registries (`dev/cloud/src/walde-user-pool-registry.ts` and the user pools block of `dev/ui/types/walde-cloud-api/index.d.ts`). `--name` accepts the PascalCase name with or without the `UserPool` suffix; `--default` marks the new pool as the default one. The command refuses to overwrite an existing file and never edits other pool files.
+`walde user-pool create --name <Name> [--default] [--target-path <path>]` scaffolds a user pool at `dev/cloud/src/user-pools/<kebab-name>.ts` and updates both generated user pool registries (`dev/cloud/src/walde-user-pool-registry.ts` and the user pools block of `dev/ui/types/walde-cloud-api/index.d.ts`). `--name` accepts the PascalCase name with or without the `UserPool` suffix; `--default` marks the new pool as the default one. The command refuses to overwrite an existing file and never edits other pool files. It prints the default-pool rule only when the workspace now breaks it: two or more pools and none (or several) marked as default, or `--default` while another pool file is already marked.
 
 ## Stores
 
@@ -144,7 +258,7 @@ Publishing locale: it-it (--locale)
 
 `walde content delete <contentId>` soft-deletes a post: it leaves the site and every listing, and its versions are kept. `walde content restore <contentId>` publishes it again with the latest version of every locale. Both accept `--site-id`, `--target`, and `--no-cache-invalidation`.
 
-`walde asset push <file> [--key <key>]` uploads one asset; without `--key`, the key is the file name. `walde asset push --all --path <directory>` uploads every file of a directory. Uploaded assets are served from `/_walde/assets/<key>` on the site origin. `walde asset list` prints the site's assets with key, size, and last-modified date; reference an asset from components only when its key appears in this list. `walde asset rename <oldKey> <newKey>` moves an asset to a new key (lowercase URL-safe path segments, same extension) and keeps its bytes, so references to the old path break. `walde asset delete <key> [--confirm]` deletes the asset's bytes and its manifest entry. All asset commands accept `--site-id` and `--target`.
+`walde asset push <file> [--key <key>]` uploads one asset; without `--key`, the key is the file name. `walde asset push --all --path <directory>` uploads every file of a directory. Uploaded assets are served from `/_walde/assets/<key>` on the site origin. `walde asset list` prints the site's assets with key, size, and last-modified date; reference an asset from components only when its key appears in this list. `walde asset rename <oldKey> <newKey>` moves an asset to a new key (lowercase URL-safe path segments, same extension) and keeps its bytes, so references to the old path break. `walde asset delete <key> [--confirm]` deletes the asset's bytes and its manifest entry; for a key the site does not hold, it says there is nothing to delete and exits with 0. All asset commands accept `--site-id` and `--target`.
 
 ## Custom formats
 

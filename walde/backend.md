@@ -33,7 +33,9 @@ export class MyApi extends WaldeApi<MyApiInput, MyApiOutput> {
 }
 ```
 
-Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
+Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
+
+Tasks run on Node.js 22, so a task may import the Node.js built-ins (`node:crypto`, `node:fs`, `Buffer`, `process`). The cloud package `walde init` scaffolds declares `@types/node`, which the type-check of `walde push` and `walde dev` needs to resolve them. In a workspace whose `dev/cloud/package.json` lacks it, the push fails with `TS2307: Cannot find module 'node:crypto'` and a hint; run `npm install --save-dev @types/node@22` in `dev/cloud`.
 
 ## Schema-first contracts
 
@@ -84,6 +86,8 @@ if (result.isErr()) {
 ```
 
 The method name maps to the endpoint `/_walde/api/<kebab-name>`. The call is a GET when the registered input type is `undefined` and the method is called without arguments; any other input makes it a POST with the input as the raw JSON body. The response uses the standard envelope: success returns `{ payload, metadata: {} }` and the chain resolves to `ok(payload)`; an error status returns `{ payload: {}, metadata: { error } }` and the chain resolves to `err(message)`. Until an API is created, `walde.cloud().api()` returns an empty object with no methods.
+
+When a handler throws, the deployed endpoint answers `500` with `Internal error (error id <id>)` in `metadata.error` and the same id in `metadata.errorId`. The thrown message stays in the function's log under that id and never reaches the caller, so a library error carrying a connection string or an internal host is not exposed. Show the error id to the user or log it in the frontend, so a failure can be traced: `walde cloud error <errorId>` (see `cli.md`) or `admin.site({ id }).taskErrors().find({ errorId })` (see `admin.md`) returns the task, the message, and the stack for an id from the last 30 days. If the id is not found, send it to Walde support, who can search further back. Only `walde dev` returns the thrown message, for local debugging. To show a caller a refusal of its own, throw `WaldeForbiddenError` (a `403` with its message) or let `inputSchema` refuse the input (a `400`); never rely on a thrown message reaching the frontend.
 
 ## The notification relay
 
@@ -321,7 +325,7 @@ export class UsersUserPool extends WaldeUserPool {
 }
 ```
 
-The seven settings are `selfSignUp`, `groups` (at most 100 entries built with `WaldeUserGroup.group()`, protected by default unless `.unprotected()` is chained), `attributes` (at most 50 entries built with `WaldeUserAttribute.string()`, `.number()`, or `.boolean()`, each supporting `.optional()`), `passwordPolicy` (all five members required, `minimumLength` from 8 to 99), `mfa` (`MFA_OFF`, `MFA_OPTIONAL`, or `MFA_REQUIRED`, backed by TOTP), `default` (a boolean), and `terminationProtection` (`TERMINATION_PROTECTION_ENABLED` or `TERMINATION_PROTECTION_DISABLED`).
+The nine settings are `selfSignUp`, `groups` (at most 100 entries built with `WaldeUserGroup.group()`, protected by default unless `.unprotected()` is chained), `attributes` (at most 50 entries built with `WaldeUserAttribute.string()`, `.number()`, or `.boolean()`, each supporting `.optional()`), `passwordPolicy` (all five members required, `minimumLength` from 8 to 99), `mfa` (`MFA_OFF`, `MFA_OPTIONAL`, or `MFA_REQUIRED`, backed by TOTP), `default` (a boolean), `terminationProtection` (`TERMINATION_PROTECTION_ENABLED` or `TERMINATION_PROTECTION_DISABLED`), `identityProviders` (none by default; see Google sign-in below), and `oauthCallbackPath` (the page Google sign-in returns to, `/auth/callback` by default; it starts with `/`, has no `?` or `#`, and stays outside `/_walde/`).
 
 Custom attributes are admin-only and permanent in Cognito. A pool with `selfSignUp` enabled cannot declare a required custom attribute, adding an attribute to an existing pool requires `.optional()`, and `walde push` refuses to remove or retype a deployed attribute.
 
@@ -330,6 +334,42 @@ Custom attributes are admin-only and permanent in Cognito. A pool with `selfSign
 With one pool declared, that pool is the default automatically. With two or more pools, exactly one pool must set `static readonly default = true`, or `walde dev` and `walde push` stop before deploying. `walde user-pool create`, `walde dev`, and `walde push` keep two committed type registries in sync: `dev/cloud/src/walde-user-pool-registry.ts` and the auto-managed user pools block of `dev/ui/types/walde-cloud-api/index.d.ts`.
 
 Removing a protected pool or protected group takes two pushes. First set `terminationProtection` to `WaldeUserPool.TERMINATION_PROTECTION_DISABLED` (or chain `.unprotected()` on the group) and push; then remove the pool file (or the group key) and push again. Under `walde dev`, local pool files live under `dev/cloud/.walde/user-pools/<name>/`, and `GET /_walde/manifests/user-pools.json` serves the local manifest.
+
+### Google sign-in and presets
+
+The quickest way to add sign-in with Google and with email and password is the auth preset:
+
+```console
+$ walde preset add auth
+Created dev/cloud/src/presets/auth.ts (preset "auth", user pool "users").
+
+Before you push, create an OAuth client in Google Cloud (type "Web application") and set:
+  walde env set variable GOOGLE_CLIENT_ID <client id>
+  walde env set secret GOOGLE_CLIENT_SECRET
+Authorized redirect URI to add to the Google OAuth client:
+  https://w-k3v9q2m7xw1p0zr8t4yb-5d1e0c7a.auth.eu-central-1.amazoncognito.com/oauth2/idpresponse
+```
+
+The file is one line, `export class Auth extends WaldeAuthPreset {}` imported from `@walde.ai/sdk/node`. It declares a pool named `users` with self sign-up on, Google sign-in reading the site variable `GOOGLE_CLIENT_ID` and the site secret `GOOGLE_CLIENT_SECRET`, and `oauthCallbackPath` `/auth/callback`, plus the API `auth-me`, which answers the signed-in user as `{ id, email, emailVerified, name, groups, linkedProviders, createdAt }`. Create the OAuth client, set both entries, register the printed redirect URI, then push; a push with either entry unset is refused. When no site is linked yet, the command prints `Run walde preset info auth after linking a site to see the redirect URI.`, and `walde preset info auth` prints the same lines later.
+
+Customize the pool with the `WaldeUserPool` settings as static members of the preset, plus `poolName` (the pool's name, `users` by default):
+
+```typescript
+import { WaldeAuthPreset } from '@walde.ai/sdk/node';
+import { WaldeUserGroup, WaldeIdentityProvider } from '@walde.ai/sdk';
+
+export class Auth extends WaldeAuthPreset {
+  static readonly poolName = 'members';
+  static readonly groups = { admin: WaldeUserGroup.group() };
+  static readonly identityProviders = [
+    WaldeIdentityProvider.google({ clientIdVariable: 'MEMBERS_GOOGLE_ID', clientSecretSecret: 'MEMBERS_GOOGLE_SECRET' }),
+  ];
+}
+```
+
+Or hand a pool you declared under `user-pools/` over with `static readonly pool = MembersUserPool;`, which then carries every setting: the push refuses `pool` beside any other member, and any member the preset does not accept. `Auth.userPool()` is the preset's pool class, typed with your groups and attributes, for grants and `WaldeAuth.pool(...)` in your own APIs. A pool file named like the preset's pool (`user-pools/users.ts` beside the default preset) is refused, naming both files.
+
+Google sign-in also works on a pool you declare yourself: set `selfSignUp` to `WaldeUserPool.SELF_SIGN_UP_ENABLED` (required with a provider) and `static readonly identityProviders = [WaldeIdentityProvider.google({ clientIdVariable, clientSecretSecret })]`. The push reports the provider's variable and secret among the required environment entries while they have no value.
 
 ### User administration
 

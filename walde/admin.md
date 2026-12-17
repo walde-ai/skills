@@ -135,7 +135,44 @@ const pushed = await admin.site({ id: siteId }).cloud().tasks().directories({
 }).push().resolve();
 ```
 
-`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It returns once the platform accepts the deploy: the result lists `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), and `authSummary`, but not the deploy's outcome. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
+`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It waits until the platform has applied the deploy, usually 10 to 30 seconds, and errs with `WaldeCloudDeployError` when the deploy is refused or fails (its `outcome`, `reason`, and `deployId` say which and why). The result carries `deployId`, `deployState` (`completed`, or `unconfirmed` on a platform version that cannot report the outcome), `changes` (the counts of tasks, stores, and user pools the deploy changed), `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), and `authSummary`. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
+
+A site's deploys can be read later, as `walde cloud deploy list` and `status` do:
+
+```typescript
+const deploys = (await admin.site({ id: siteId }).deploys().list({ limit: 5 }).resolve()).unwrap();
+for (const deploy of deploys) {
+  console.log(deploy.deployId, deploy.state, deploy.changes ? renderCloudDeployChanges(deploy.changes) : deploy.message);
+}
+const one = (await admin.site({ id: siteId }).deploy({ deployId: deploys[0].deployId }).status().resolve()).unwrap();
+```
+
+`list` takes a `limit` from 1 to 50 and answers the newest deploys first; each row's `state` is `pending`, `completed`, `refused`, or `failed`, with `requestedAt`, `finishedAt`, and the failure's `stage`, `reason`, and `message`. `status` answers the same fields, or the state `unconfirmed` on a platform version that cannot report them. `renderCloudDeployChanges` is exported from `@walde.ai/sdk`.
+
+## Deploy history
+
+Every deployment of a project stage is recorded: a push to the stage's branch, the project's first deploy, and a restore. These chains read that history and deploy any recorded commit to any stage, as `walde deploy` does:
+
+```typescript
+const project = admin.project({ id: projectId });
+const page = (await project.changes().list({ limit: 20 }).resolve()).unwrap();
+for (const change of page.changes) {
+  console.log(change.changeId.slice(0, 7), change.title, change.deployments.prod?.state ?? 'never deployed');
+}
+const change = (await project.change({ changeId: 'c0d4e77' }).get().resolve()).unwrap();
+
+const deployed = await project.stage({ name: 'prod' }).deploy({ changeId: change.changeId }).resolve();
+if (deployed.isErr()) {
+  console.error(deployed.unwrapErr().message); // a WaldeDeployError: outcome refused, failed, or unknown
+}
+const live = (await project.stage({ name: 'prod' }).deployment().status().resolve()).unwrap();
+```
+
+`changes().list({ limit, before })` answers `stages`, `changes` newest first, `total`, and `nextBefore` (pass it as `before` for the next page, `null` on the last). A change carries `changeId`, `title`, `message`, `author`, `createdAt`, and `deployments`, keyed by stage and absent for a stage the change never went to: `{ state: 'completed', deploymentId, deployedAt, live }`, where `live` marks what the stage shows now, `{ state: 'failed', deploymentId, requestedAt, reason, message }`, or `{ state: 'in-progress', deploymentId, requestedAt }`. `change({ changeId })` takes 4 to 40 hexadecimal characters of the commit id.
+
+`stage({ name }).deploy({ changeId })` builds and deploys that commit to the stage's site; the stage's branch does not move, so the next push to it deploys the branch head again. `resolve()` waits for the outcome, reading it every five seconds, and answers the completed deployment; `start()` answers as soon as the platform accepts it, in the state `in-progress`. Both err with `WaldeDeployError`, whose `outcome` is `refused` (the platform's message, such as `deploy/busy` while the stage has a deployment in progress), `failed` (with `deploymentId` and `reason`), or `unknown` (the deployment could not be read three times in a row). Starting a deployment needs a root user or an agent's run token; `member` users are refused.
+
+`stage({ name }).deployment()` reads what the stage shows now (an error starting `deploy/nothing-live` when nothing completed there yet), `deployment({ deploymentId })` one deployment, and `deployments().list({ limit, before })` the stage's deployments newest first. A deployment carries `deploymentId`, `stageName`, `siteId`, `changeId`, `title`, `trigger` (`push`, `initial`, or `restore`), `state`, and `requestedAt`; a finished one adds `finishedAt`, `ui` (`published`, `not-published`, or `unknown`), and `cloudDeployId` (`null` when it pushed no cloud code, else readable through `site({ id }).deploy({ deployId }).status()`), and a failed one `reason` and `message`. A deployment still in progress 75 minutes after its request reads as failed with the reason `no-outcome`. `limit` takes 1 to 50. `project({ id }).stage` keeps its `add`, `update`, and `remove` members for editing stages.
 
 ## Stores, user pools, and the environment
 
@@ -152,6 +189,17 @@ const firstPage = (await pool.users().resolve()).unwrap();
 ```
 
 The verbs are `create`, `group(name).add()` / `.remove()`, `disable`, `enable`, `resetPassword`, and `delete`; `users().cursor(c)` pages the listing. As in handlers, no operation accepts a password.
+
+`admin.site({ id }).taskErrors().find({ errorId })` finds the failure behind a cloud-code error id from the last 30 days:
+
+```typescript
+const found = await admin.site({ id: siteId }).taskErrors().find({ errorId }).resolve();
+if (found.isOk() && found.unwrap().isSome()) {
+  const { taskName, outcome, errorMessage, errorStack } = found.unwrap().value;
+}
+```
+
+It resolves `ok(some(error))` when a failure line carries the id, `ok(none())` when none does (a line takes a few seconds to become searchable, so retry shortly after the failure), and `err(message)` for an unknown site, a search that ran out of time (`task-error/search-incomplete:`), or a refused caller. An invalid id throws `WaldeValidationError` when the chain is built. A `misconfigured` outcome carries `reason`, with `errorName` and `errorStack` empty and `durationMs` 0. Results are never cached.
 
 The site environment chain sets what handlers read through `WaldeEnv` (see `backend.md`, "Configuration and secrets"):
 
