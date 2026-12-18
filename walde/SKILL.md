@@ -96,6 +96,6 @@ walde/
 ├── cli.md             # The command reference for builder workflows
 ├── frontend.md        # The Vue UI structure and the SDK read path
 ├── admin.md           # The admin SDK for scripts: sites, content, assets, cloud push, configuration
-├── backend.md         # Cloud API handlers, contracts, the notification relay, stores
+├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, charts of accounts
 └── content.md         # The content model: formats, publishing, consumption
 ```

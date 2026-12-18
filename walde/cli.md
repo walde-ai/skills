@@ -193,15 +193,153 @@ A failed deployment prints `Failed` and `Reason`, a running one `In progress  si
 
 ## Stores
 
-`walde store list [--site-id <siteId>] [--target <stageName>]` prints the site's deployed stores with partition key, approximate document count, termination protection, and current schema version.
+`walde store list [--site-id <siteId>] [--target <stageName>]` prints the site's deployed stores with partition key, sort key, indexes, approximate document count, termination protection, and current schema version. A store without a sort key or indexes shows `-`; an index DynamoDB is still building shows as `byStatus (creating)`, and querying it from a handler fails until it is active.
+
+```
+$ walde store list
+NAME      PARTITION KEY  SORT KEY   INDEXES             DOCUMENTS  TERMINATION PROTECTION  SCHEMA
+invoices  customerId     invoiceId  byStatus, byNumber  ≈ 1,204    Enabled                 2026-12-18
+leads     email          -          -                   ≈ 88       Enabled                 Any
+```
 
 `walde store scan <store> [--limit <n>] [--cursor <cursor>] [--search <text>] [--json] [--site-id <siteId>] [--target <stageName>]` lists a page of documents (default 50, maximum 100) as a table led by the partition key, and prints the `--cursor` command for the next page when more documents remain. `--search` filters top-level string attributes case-insensitively; `--json` prints `{ "items": [...], "nextCursor": "..." }`.
 
-`walde store get <store> --key <key> [--site-id <siteId>] [--target <stageName>]` prints one document as indented JSON, given the value of its partition key; it exits with 1 when the key or the store does not exist.
+`walde store get <store> --key <key> [--sort-key <value>] [--site-id <siteId>] [--target <stageName>]` prints one document as indented JSON, given the value of its partition key, and of its sort key when the store has one; it exits with 1 when the key or the store does not exist. `--sort-key` is required exactly when the store declares a sort key:
 
-`walde store put <store> --file <path> [--site-id <siteId>] [--target <stageName>]` creates or replaces a document from a JSON file holding the full document, partition key included. The platform validates it against the store's current schema, stamps `schemaVersion`, and lists one issue per line on rejection.
+```
+$ walde store get invoices --key cus_rossi --sort-key 2026-0042
+{ "customerId": "cus_rossi", "invoiceId": "2026-0042", "status": "paid", ... }
 
-`walde store delete <store> --key <key> [--confirm] [--site-id <siteId>] [--target <stageName>]` permanently deletes a document, asking for confirmation unless `--confirm` is passed. Deleting a missing key succeeds.
+$ walde store get invoices --key cus_rossi
+The store "invoices" has the sort key "invoiceId"; pass it with --sort-key <value>.
+```
+
+The second command exits with 1, as does `--sort-key` on a store without a sort key.
+
+`walde store put <store> --file <path> [--site-id <siteId>] [--target <stageName>]` creates or replaces a document from a JSON file holding the full document, partition key (and sort key, when the store has one) included. The platform validates it against the store's current schema, stamps `schemaVersion`, and lists one issue per line on rejection.
+
+`walde store delete <store> --key <key> [--sort-key <value>] [--confirm] [--site-id <siteId>] [--target <stageName>]` permanently deletes a document, taking `--sort-key` as `get` does, asking for confirmation unless `--confirm` is passed. Deleting a missing key succeeds.
+
+## Charts of accounts and accounts
+
+`walde chart create <name> [--target-path <path>]` scaffolds a chart of accounts at `dev/cloud/src/charts/<name>.ts`, where `<name>` is the chart's kebab-case name and the class its PascalCase form (`italian-gaap` exports `ItalianGaap`). It refuses an existing file; the next `walde push` creates the chart. `walde chart list [--site-id <siteId>] [--target <stageName>]` prints the deployed charts:
+
+```
+$ walde chart create italian-gaap
+Created dev/cloud/src/charts/italian-gaap.ts (chart "italian-gaap").
+
+$ walde chart list
+NAME          LEDGERS        PROTECTED
+italian-gaap  books, budget  yes
+us-gaap       -              yes
+```
+
+`LEDGERS` names the site's ledgers that post against the chart; a chart with ledgers cannot leave the project until they do.
+
+`walde account` manages the accounts of one book of one chart, so every subcommand requires `--chart <chart>` and `--book <book>`, and accepts `--site-id` and `--target`. `--file` reads JSON: the account for `create`, the properties object for `set-properties`, the merge patch (RFC 7396) for `patch-properties`.
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `walde account list` | `[--limit <n>] [--cursor <cursor>]` | Prints `CODE`, `NAME`, `TYPE`, `NORMAL`, `CURRENCY`, `STATUS` in code order, 50 per page by default (at most 100), and the `--cursor` command when more remain. |
+| `walde account get` | `<code>` | Prints the account as JSON. |
+| `walde account create` | `--file <path>` | Creates the account (`code`, `name`, `type`, `normalBalance`, `currency`, `properties`); an account with the same values is reported as existing. |
+| `walde account rename` | `<code> --name <name>` | Renames the account. |
+| `walde account set-properties` | `<code> --file <path>` | Replaces the properties. |
+| `walde account patch-properties` | `<code> --file <path>` | Merges the patch into the properties; `null` deletes a member. |
+| `walde account deactivate` / `reactivate` | `<code>` | Deactivates or reactivates the account; both are idempotent. |
+
+```
+$ walde account list --chart italian-gaap --book acme-srl
+CODE  NAME                                   TYPE       NORMAL  CURRENCY  STATUS
+1500  Equipment                              asset      debit   EUR       active
+1590  Accumulated depreciation, equipment    asset      credit  EUR       active
+
+$ walde account create --chart italian-gaap --book acme-srl --file account.json
+Created account 6100 (Rent) in book acme-srl of chart italian-gaap.
+
+$ walde account patch-properties --chart italian-gaap --book acme-srl 6100 --file patch.json
+Updated the properties of account 6100 in book acme-srl of chart italian-gaap.
+```
+
+Each failure prints one line and exits with 1:
+
+| Case | Output |
+|---|---|
+| Unknown chart | `No chart "<name>" on this site. Charts: italian-gaap, us-gaap.` |
+| `--chart` or `--book` missing | `walde account <command> needs --chart <chart> and --book <book>.` |
+| Unknown account | `No account "<code>" in book "<book>" of chart "<chart>".` |
+| `create` meets other values | `Account 6100 exists with another type, normalBalance, or currency: <fields>.` |
+| Properties refused | `Properties refused: <reason>: <message>`, the reason being `properties-schema-mismatch` or `properties-too-large` |
+| Missing permission | the refused `dev.chart.read` or `dev.chart.manage` action |
+
+## Ledgers
+
+A ledger is a double-entry journal over one chart of accounts: each book of the chart has its entries, balances, and lines in the ledger. `walde ledger create <name> --chart <chart> [--target-path <path>]` scaffolds `dev/cloud/src/ledgers/<name>.ts`, whose class names the chart class of `dev/cloud/src/charts/<chart>.ts`; the chart file must exist, and the next `walde push` creates the ledger. The chart cannot change afterwards.
+
+Every other subcommand takes the ledger's name as its first argument and accepts `--site-id` and `--target`; all but `list` and `books` also require `--book <book>`. Amounts print in minor units (cents for EUR) as integers, and the balance is signed by the account's normal balance, so a credit account with more credits shows a positive balance.
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `walde ledger list` | | Prints `NAME`, `CHART`, `BOOKS`, `PROTECTED`. |
+| `walde ledger books` | `<name> [--limit <n>] [--cursor <cursor>]` | Prints the books in id order with their first post; a book appears with its first post. |
+| `walde ledger entries` | `<name> [--from <ts>] [--to <ts>] [--limit <n>] [--cursor <cursor>]` | Prints the entries in recording order, 50 per page by default (at most 100), and the `--cursor` command when more remain. `--from` and `--to` are ISO timestamps with milliseconds, such as `2026-12-01T00:00:00.000Z`. |
+| `walde ledger entry` | `<name> <id>` | Prints the entry as JSON, amounts as decimal strings. |
+| `walde ledger post` | `<name> --file <path>` | Posts the entry the file holds. |
+| `walde ledger reverse` | `<name> <id> --date <YYYY-MM-DD> [--description <text>]` | Posts `reversal:<id>`, every line of the entry flipped. An entry is reversed at most once, and a reversal cannot be reversed. |
+| `walde ledger balance` | `<name> --account <code> [--account <code> ...]` | Prints `ACCOUNT`, `CURRENCY`, `NORMAL`, `DEBITS`, `CREDITS`, `BALANCE`, up to 100 accounts; an account never posted shows zeros. |
+| `walde ledger trial-balance` | `<name>` | Prints every posted account by type, then the totals per currency and the read's consistency: `snapshot`, or `balanced-reread` for books with more than 100 posted accounts. |
+| `walde ledger lines` | `<name> --account <code> [--from <ts>] [--to <ts>] [--limit <n>] [--cursor <cursor>]` | Prints the account's lines in recording order. |
+| `walde ledger audit` | `<name>` | Compares every account's balance with the sum of its lines and prints the result; a discrepancy exits with 1. |
+
+The `--file` of `post` holds the entry as JSON, amounts as decimal strings: `lines` holds 2 to 10 lines, each with exactly one of `debit` and `credit`, and the debits must equal the credits in every currency. `id` makes the post idempotent: posting the same file again changes nothing.
+
+```json
+{
+  "id": "manual-2026-12-31-01",
+  "date": "2026-12-31",
+  "description": "Accrued consulting fees",
+  "lines": [
+    { "account": "6200", "currency": "EUR", "debit": "150000" },
+    { "account": "2400", "currency": "EUR", "credit": "150000" }
+  ],
+  "metadata": { "source": "month-end" }
+}
+```
+
+```
+$ walde ledger create books --chart italian-gaap
+Created dev/cloud/src/ledgers/books.ts (ledger "books", chart "italian-gaap").
+
+$ walde ledger post books --book acme-srl --file accrual.json
+Posted entry manual-2026-12-31-01 to book acme-srl (2 lines; EUR debits 150000, credits 150000).
+
+$ walde ledger trial-balance books --book acme-srl
+ASSET
+  1200  Trade receivables                    EUR  debit   1840500
+  1500  Equipment                            EUR  debit   480000
+  1590  Accumulated depreciation, equipment  EUR  credit  480000
+INCOME
+  4000  Services revenue                     EUR  credit  31002000
+TOTAL  EUR  debits 44102000  credits 44102000  (snapshot)
+
+$ walde ledger reverse books --book acme-srl manual-2026-12-31-01 --date 2027-01-01 --description "Reverse accrual"
+Posted reversal:manual-2026-12-31-01 to book acme-srl.
+
+$ walde ledger audit books --book acme-srl
+Checked 148 accounts of book acme-srl: no discrepancies.
+```
+
+A post or reversal that repeats one already made prints `Entry <id> was already posted; nothing changed.` and exits with 0. Each failure prints one line and exits with 1:
+
+| Case | Output |
+|---|---|
+| Unknown ledger | `No ledger "<name>" on this site. Ledgers: books, budget, us-books.` |
+| `--book` missing | `walde ledger <command> needs --book <book>.` |
+| Unknown book | `No book "<id>" in ledger "<name>".` (entries, lines, trial balance, audit) |
+| Unknown account | `No account "<code>" in book "<book>" of chart "<chart>".` |
+| Refused post or reversal | `Entry refused: <reason>: <message>`, such as `Entry refused: currency-mismatch: line 2, account 4000 is in USD, the line is in EUR.` The reasons: `unbalanced`, `line-count`, `invalid-entry`, `metadata-too-large`, `unknown-account`, `account-deactivated`, `currency-mismatch`, `idempotency-conflict` (the id was posted with other values), `already-reversed`, `not-reversible`, `entry-not-found` |
+| Audit discrepancy | one line per account with its stored and summed totals, then `<n> discrepancies in book <book>.` |
+| Missing permission | the refused `dev.ledger.read` or `dev.ledger.post` action |
 
 ## User pools and users
 

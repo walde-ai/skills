@@ -178,6 +178,35 @@ const live = (await project.stage({ name: 'prod' }).deployment().status().resolv
 
 The store browser chain, `admin.site({ id }).stores()`, is described in `backend.md` under "Browsing and editing from the admin SDK".
 
+The chart of accounts chain manages the accounts of one book, with the same results and `WaldeChartError` reasons as a handler (see `backend.md`, "Ledgers and charts of accounts"). It is gated by the `dev.chart.read` and `dev.chart.manage` permissions and returns properties as stored:
+
+```typescript
+const site = admin.site({ id: siteId });
+const charts = (await site.charts().list().resolve()).unwrap();   // [{ name: 'italian-gaap', terminationProtection: true, ledgers: ['sales'] }, ...]
+const accounts = site.chart({ name: 'italian-gaap' }).book({ id: 'acme-srl' });
+await accounts.create({ code: '6100', name: 'Rent', type: 'expense', normalBalance: 'debit', currency: 'EUR', properties: {} }).resolve();
+await accounts.account('6100').properties().patch({ reporting: { tags: ['opex'] } }).resolve();
+const page = (await accounts.list().limit(50).resolve()).unwrap();   // { items, nextCursor }
+```
+
+`account(code)` also offers `get()` (an `Option`), `rename({ name })`, `properties().set(value)`, `deactivate()`, and `reactivate()`.
+
+The ledger chain reads and posts a ledger's books, with the same results and `WaldeLedgerError` reasons as a handler (see `backend.md`, "Ledgers and charts of accounts"). It is gated by the `dev.ledger.read` and `dev.ledger.post` permissions, and records the signed-in user as the entry's `postedBy`. Run tokens cannot post:
+
+```typescript
+const ledgers = (await site.ledgers().list().resolve()).unwrap();   // [{ name: 'sales', chart: 'italian-gaap', books: 3, terminationProtection: true }]
+const book = site.ledger({ name: 'sales' }).book({ id: 'acme-srl' });
+await book.entries().post({ id: 'adj-2026-12', date: '2026-12-31', lines: [
+  { account: '6100', currency: 'EUR', debit: 50000n },
+  { account: '2400', currency: 'EUR', credit: 50000n },
+], metadata: { reason: 'December rent accrual' } }).resolve();
+await book.entries().reverse('adj-2026-12', { date: '2027-01-01' }).resolve();
+const trial = (await book.trialBalance().resolve()).unwrap();
+const audit = (await book.audit().resolve()).unwrap();   // { checked, discrepancies, nextCursor }
+```
+
+A book also offers `entries().get(id)` and `.list()`, `balance({ account })`, `balances({ accounts })`, and `lines({ account })`; `site.ledger({ name }).books().list()` pages the books. `audit()` folds each account's lines and compares them with its balance, 50 accounts per call; follow `cursor(nextCursor)` to the end.
+
 `admin.site({ id }).userPools().resolve()` lists the site's deployed pools. `admin.site({ id }).userPool({ name: 'users' })` administers one pool's users without a handler, as `walde user` does:
 
 ```typescript

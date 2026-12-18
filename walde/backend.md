@@ -120,7 +120,7 @@ The same no-argument pattern works under `walde dev`. The local API server injec
 
 A store is a native document store backed by DynamoDB that your project declares in code under `dev/cloud/src/stores` and accesses from Cloud API handlers. When you run `walde push`, the platform creates one DynamoDB table per store per site automatically, with no manual provisioning. Each stage of a project owns its own independent table, and data never moves between stages.
 
-Use a store for data visitors or site processes generate that the site owner does not edit in the CMS: form submissions, registrations, orders, or application state. Editable text and structured content remain in the CMS, media remain assets, and layouts stay in the repository. A store exposes key-based document operations and scans; it is not a relational database and not a search engine.
+Use a store for data visitors or site processes generate that the site owner does not edit in the CMS: form submissions, registrations, orders, or application state. Editable text and structured content remain in the CMS, media remain assets, and layouts stay in the repository. A store exposes key-based document operations and scans; it is not a relational database and not a search engine. A store can also keep several documents per partition under a sort key, answer queries on secondary indexes, and commit writes across stores atomically in a transaction.
 
 ### Declaring a store
 
@@ -132,7 +132,7 @@ walde store create --name Leads
 
 `Leads` and `LeadsStore` both create `dev/cloud/src/stores/leads.ts` exporting `LeadsStore` and never overwrite an existing file. The file stem is the store name: one to sixty lowercase letters, digits, or dashes, never starting or ending with a dash. The file must export one named class extending `WaldeStore`, named as the PascalCase form of the file stem followed by `Store`, never as a default export. The file may also export schema version classes, constants, and types.
 
-An empty subclass is a valid store with safe defaults: termination protection enabled, `id` as the partition key, and any document shape accepted. Override any of the three `static readonly` settings you need:
+An empty subclass is a valid store with safe defaults: termination protection enabled, `id` as the partition key, no sort key, no index, and any document shape accepted. Override any of the five `static readonly` settings you need:
 
 ```typescript
 import { WaldeStore } from '@walde.ai/sdk';
@@ -143,9 +143,11 @@ export class LeadsStore extends WaldeStore {
 }
 ```
 
-The three settings and their defaults are:
+The five settings and their defaults are:
 
 - `partitionKey` (default `'id'`): the string document attribute that keys the table (one to sixty-four letters, digits, or underscores, starting with a letter or underscore). A partition key never changes on an existing store; declare a new store to migrate. When a store declares schemas, `partitionKey` cannot be `'schemaVersion'`.
+- `sortKey` (default `WaldeStore.NO_SORT_KEY`): a second string key attribute, under the same naming rule and different from the partition key. With a sort key, one partition holds many documents ordered by the sort key's UTF-8 bytes, and every key carries both attributes. Like the partition key, it never changes on an existing store.
+- `indexes` (default none): up to 5 secondary indexes, declared as `{ byStatus: WaldeStore.index({ partitionKey: 'status', sortKey: 'issuedAt' }) }`. Index names match `/^[a-z][a-zA-Z0-9]{0,31}$/`; an index's `sortKey` may be `WaldeStore.NO_SORT_KEY`. Each index projects every attribute. A push adds or removes at most one index, and refuses another index change while one is still building.
 - `terminationProtection` (default `WaldeStore.TERMINATION_PROTECTION_ENABLED`): keeps AWS and the platform from deleting the table until you explicitly disable it with `WaldeStore.TERMINATION_PROTECTION_DISABLED`.
 - `schema` (default `WaldeStore.ANY`): accepts any plain-object document by default, or enforces typed schema versions through `WaldeStore.versions(...)`.
 
@@ -155,7 +157,7 @@ A Cloud API handler declares every resource it touches in one instance member be
 
 ### Granting and using a store in a handler
 
-A store grant offers two capabilities: `.read()` (covering `get` and `scan`) and `.write()` (covering `put` and `delete`). Import `WaldeApi` and your store class from `@walde.ai/sdk` and `../stores/<name>` — a handler imports nothing from `@walde.ai/sdk/node` to reach a store. Declare the grant in `readonly permissions` and reach the store through `this.cloud().store(LeadsStore)`:
+A store grant offers two capabilities: `.read()` (covering `get`, `scan`, `query`, `index(...).query`, and a transaction `check`) and `.write()` (covering `put`, `create`, `update`, `delete`, and their transaction forms). Import `WaldeApi` and your store class from `@walde.ai/sdk` and `../stores/<name>` — a handler imports nothing from `@walde.ai/sdk/node` to reach a store. Declare the grant in `readonly permissions` and reach the store through `this.cloud().store(LeadsStore)`:
 
 ```typescript
 import { WaldeApi } from '@walde.ai/sdk';
@@ -219,6 +221,66 @@ Each operation returns a future ending in `.resolve()` that yields a `Result` wh
 - `get(key)` resolves to an `Option` of the current document type (`none` when absent).
 - `delete(key)` is idempotent and succeeds even when the key does not exist.
 - `scan()` resolves to one page `{ items, nextCursor }`. Chain `.limit(n)` to cap the item count (a page also stops at 1 MB of items) and `.cursor(c)` to resume after a previous page. `nextCursor` is `''` on the last page. Scan order is unspecified and differs between deployed handlers and `walde dev`, so never rely on it.
+- `create(document)` writes only when no document has that key, resolving to `{ outcome: 'created' }` or `{ outcome: 'exists' }`.
+- `update(key)` changes attributes in place, as described below, and `query(partition)` reads one partition in sort key order.
+
+Numbers beyond 2^53 come back as `bigint`, and a `bigint` you write keeps its precision.
+
+### Sort keys, indexes, and queries
+
+`query` reads one partition, strongly consistent and ordered by the sort key. `index(name).query(...)` reads an index by the index's own partition key; an index is eventually consistent, and while a new index is still building a query on it resolves to `WaldeStoreIndexNotReadyError`, so retry later. Both return the same page shape as `scan`:
+
+```typescript
+export class InvoicesStore extends WaldeStore {
+  static readonly partitionKey = 'customerId';
+  static readonly sortKey = 'invoiceId';
+  static readonly indexes = { byStatus: WaldeStore.index({ partitionKey: 'status', sortKey: 'issuedAt' }) };
+}
+
+const invoices = this.cloud().store(InvoicesStore);
+const recent = await invoices.query({ customerId: 'cus_rossi' })
+  .sortKey(WaldeStore.beginsWith('2026-'))
+  .descending()
+  .limit(50)
+  .resolve();
+const open = await invoices.index('byStatus').query({ status: 'issued' })
+  .sortKey(WaldeStore.between('2026-12-01', '2026-12-31'))
+  .resolve();
+```
+
+A sort key range is one of `WaldeStore.eq`, `gt`, `gte`, `lt`, `lte`, `between`, or `beginsWith`. `.limit(n)` takes 1 to 1,000, and `.cursor(c)` resumes from a previous page's `nextCursor`. Key and index attributes are strings, so zero-pad numbers and use ISO dates to sort them.
+
+### Conditional updates
+
+`update(key)` chains `.set({...})` to replace attributes, `.add({...})` to add to numbers atomically (a missing attribute counts as 0), and `.when(condition)` to apply only when the stored document matches. It resolves to `{ outcome: 'updated' }` or `{ outcome: 'condition-failed' }`, and creates a missing document unless the condition requires one:
+
+```typescript
+const paid = await invoices.update({ customerId: 'cus_rossi', invoiceId: '2026-0042' })
+  .add({ paid: 12200 })
+  .set({ status: 'paid' })
+  .when(WaldeStore.where('status').eq('issued').and(WaldeStore.where('paid').lt(12200)))
+  .resolve();
+```
+
+`WaldeStore.where(attribute)` offers `exists()`, `notExists()`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, and `beginsWith`, combined with `.and(...)`. An update never changes a key attribute or `schemaVersion`. On a versioned store each set or added value is validated against the current version's schema, so use `z.object` or `z.strictObject` schemas for stores you update.
+
+### Transactions
+
+`this.cloud().transaction(tx => [...])` commits up to 100 operations across the handler's stores all together or not at all. `tx.store(StoreClass)` offers `create`, `put`, `update`, `delete`, and `check(key).when(condition)`, each under the same grant as the plain operation (`check` needs `read`):
+
+```typescript
+const outcome = (await this.cloud().transaction((tx) => [
+  tx.store(InvoicesStore).update({ customerId: 'cus_rossi', invoiceId: '2026-0042' })
+    .set({ status: 'paid' })
+    .when(WaldeStore.where('status').eq('issued')),
+  tx.store(PaymentsStore).create({ paymentId: 'pay_981', invoiceId: '2026-0042', amount: 12200 }),
+]).resolve()).unwrap();
+if (outcome.outcome === 'cancelled') {
+  // outcome.reasons[i] is 'none', 'condition-failed', 'exists', or 'conflict' for operation i
+}
+```
+
+A transaction may touch each document once and carry at most 4 MB of documents. The SDK retries a conflict with a concurrent transaction up to 8 times with a short random backoff, then resolves to `WaldeStoreContentionError`.
 
 ### Schema versions
 
@@ -277,7 +339,7 @@ await admin.site({ id: siteId }).stores().store({ name: 'leads' }).put({
 await admin.site({ id: siteId }).stores().store({ name: 'leads' }).item({ email: 'ada@example.com' }).delete().resolve();
 ```
 
-Admin calls are permission-gated (`dev.store.*`) rather than restricted by handler grants, return stored documents without running `upgrade` functions, validate writes against the exported current JSON Schema, and stamp `schemaVersion`.
+On a store with a sort key, `item(...)` takes both attributes (`item({ customerId: 'cus_rossi', invoiceId: '2026-0042' })`), and `list()` reports each store's `sortKey` and its `indexes` with their `creating` or `active` status. Admin calls are permission-gated (`dev.store.*`) rather than restricted by handler grants, return stored documents without running `upgrade` functions, validate writes against the exported current JSON Schema, and stamp `schemaVersion`.
 
 ### Termination protection and two-step removal
 
@@ -287,9 +349,170 @@ Removing a protected store takes two pushes. First, set `static readonly termina
 
 ### Local development
 
-Under `walde dev`, the local server loads every store from `dev/cloud/src/stores`, validates it with the same rules `walde push` enforces, logs one line per store (`Local store: leads (dev/cloud/.walde/stores/leads)`), and stores each document as a JSON file under `dev/cloud/.walde/stores/<store-name>/`. Local data survives restarts and stays off AWS.
+Under `walde dev`, the local server loads every store from `dev/cloud/src/stores`, validates it with the same rules `walde push` enforces, logs one line per store (`Local store: leads (dev/cloud/.walde/stores/leads)`), and stores each document as a JSON file under `dev/cloud/.walde/stores/<store-name>/` (named `<partition>+<sort>.json` on a store with a sort key). Queries, indexes, conditions, and transactions behave as deployed, and an index is ready at once. Local data survives restarts and stays off AWS.
 
 Never commit `dev/cloud/.walde/`. Workspaces created by `walde init` already include `.walde/` in `.gitignore`, and `walde dev` prints a warning if a repository's `.gitignore` does not ignore it. To reset a store locally, delete its folder under `dev/cloud/.walde/stores/`.
+
+## Ledgers and charts of accounts
+
+A chart of accounts holds the accounts an accounting application posts against, kept per book: a book is a string you choose, typically one per company, so two companies never share an account. A site declares any number of charts, one file each under `dev/cloud/src/charts/`, named by the file; `walde chart create <name>` scaffolds one. Accounts are created at run time by handlers, by `walde account`, and by the admin SDK; a deploy never writes them.
+
+### Declaring charts
+
+The class is the PascalCase form of the file name. A chart has two settings: `terminationProtection` (default on, as a store's) and `properties`, the shape of each account's free-form properties, which defaults to `WaldeChartOfAccounts.ANY` (any JSON object) and otherwise follows the store schema pattern exactly: version classes, latest first, with `upgrade` functions.
+
+```typescript
+// dev/cloud/src/charts/italian-gaap.ts
+import { WaldeChartOfAccounts, WaldeStoreVersion } from '@walde.ai/sdk';
+import { z } from 'zod';
+
+export class AccountProperties20261219 extends WaldeStoreVersion {
+  static readonly schemaVersion = '2026-12-19';
+  static readonly schema = z.object({
+    taxCode: z.string().optional(),
+    reporting: z.object({
+      statement: z.enum(['balance-sheet', 'income-statement']),
+      line: z.string(),
+      tags: z.array(z.string()),
+    }).optional(),
+    bank: z.object({ iban: z.string(), bic: z.string() }).nullable().optional(),
+  });
+}
+
+export class ItalianGaap extends WaldeChartOfAccounts {
+  static readonly properties = WaldeChartOfAccounts.versions(AccountProperties20261219);
+}
+```
+
+```typescript
+// dev/cloud/src/charts/us-gaap.ts
+import { WaldeChartOfAccounts } from '@walde.ai/sdk';
+
+export class UsGaap extends WaldeChartOfAccounts {}   // properties: any JSON object
+```
+
+### Granting and setting up accounts
+
+A chart grant offers `.read()` (`get` and `list`) and `.manage()` (`create`, `rename`, `properties().set()` and `.patch()`, `deactivate`, `reactivate`). Which site user may touch which book is your handler's logic.
+
+```typescript
+import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
+import { ItalianGaap } from '../charts/italian-gaap';
+import { Members } from '../user-pools/members';
+import { OpenCompanyInputSchema } from '../contracts/open-company';
+import type { OpenCompanyInput } from '../contracts/open-company';
+
+export class OpenCompany extends WaldeApi {
+  readonly inputSchema = OpenCompanyInputSchema;
+  readonly auth = WaldeAuth.pool(Members).group('accountants');
+  readonly permissions = [ItalianGaap.grant().read().manage()];
+
+  async handler(input: OpenCompanyInput) {
+    const accounts = this.cloud().chart(ItalianGaap).book(input.companyId);
+    await accounts.create({ code: '1500', name: 'Equipment', type: 'asset', normalBalance: 'debit', currency: 'EUR',
+      properties: { taxCode: 'B.II.2', reporting: { statement: 'balance-sheet', line: 'Tangible assets', tags: ['fixed'] }, bank: null } }).resolve();
+    await accounts.create({ code: '1590', name: 'Accumulated depreciation, equipment', type: 'asset',
+      normalBalance: 'credit', currency: 'EUR', properties: {} }).resolve();   // a contra account
+    return (await accounts.list().limit(50).resolve()).unwrap().items;
+  }
+}
+```
+
+Each account has a `code` (1 to 64 characters of letters, digits, `.`, `_`, `:` and `-`, unique in the book), a `name` (1 to 256 characters), a `type` (`asset`, `liability`, `equity`, `income`, `expense`), a `normalBalance` (`debit` or `credit`, always explicit so contra accounts are expressible), a `currency` (an ISO 4217 code or a custom unit such as `POINTS`, matching `[A-Z][A-Z0-9]{2,11}`), a `status` (`active` or `deactivated`), and `properties` of at most 256 KB as JSON. Code, type, normal balance, and currency never change. `create` is idempotent by code: the same values answer `outcome: 'existing'`, other values fail with `account-conflict`, naming the fields that differ. `account(code).get()` answers an `Option`, and `list()` pages accounts in code order with `limit` (1 to 100) and `cursor`.
+
+### Properties: set versus patch
+
+`account(code).properties().set(value)` replaces the whole object. `.patch(patch)` applies a JSON Merge Patch (RFC 7396): nested objects merge, a `null` member deletes that member, and any other value, arrays included, replaces it. The result is validated against the current version before it is stored, and a patch that keeps losing to concurrent writes fails with `contention`. Because `null` deletes in a patch, store a literal `null` with `set`. Reads run the `upgrade` chain, as store reads do.
+
+```typescript
+const rent = this.cloud().chart(ItalianGaap).book('acme-srl').account('6100');
+await rent.properties().patch({ reporting: { tags: ['opex'] }, bank: null }).resolve();   // edits tags, deletes bank
+await rent.rename({ name: 'Office rent' }).resolve();
+```
+
+### Deactivation and errors
+
+Accounts are never deleted. `deactivate()` keeps an account's history and makes ledgers refuse new postings to it; `reactivate()` undoes it, and both are idempotent. Every mutation answers the updated account. Refusals resolve to `WaldeChartError` with a `reason`: `invalid-account`, `account-conflict`, `account-not-found` (a mutation on a missing code), `properties-too-large`, `properties-schema-mismatch` (up to ten issues), or `contention`. An operation without its grant resolves to `WaldeChartAccessError`. The admin SDK offers the same operations through `admin.site({ id }).chart({ name }).book({ id })` (see `admin.md`), gated by the `dev.chart.read` and `dev.chart.manage` permissions instead of handler grants; it returns properties as stored, without running `upgrade`.
+
+Removing a protected chart takes two pushes, as for a store. Under `walde dev`, accounts live under `dev/cloud/.walde/stores/.chart/<chart-name>/`.
+
+### Declaring ledgers
+
+A ledger is a double-entry journal that posts against one chart. Declare one file per ledger under `dev/cloud/src/ledgers/`; `walde ledger create <name> --chart <chart>` scaffolds one. Several ledgers can share a chart, and a site can keep ledgers over different charts. A ledger's chart never changes once deployed, and a chart cannot be removed while a ledger uses it.
+
+```typescript
+// dev/cloud/src/ledgers/sales.ts
+import { WaldeLedger } from '@walde.ai/sdk';
+import { ItalianGaap } from '../charts/italian-gaap';
+
+export class Sales extends WaldeLedger {
+  static readonly chart = ItalianGaap;               // required
+}
+
+// dev/cloud/src/ledgers/us-payroll.ts
+export class UsPayroll extends WaldeLedger {
+  static readonly chart = UsGaap;                    // import { UsGaap } from '../charts/us-gaap'
+  static readonly terminationProtection = WaldeLedger.TERMINATION_PROTECTION_DISABLED;
+}
+```
+
+### Posting entries
+
+A ledger grant offers `.read()` (entries, balances, trial balance, lines, books) and `.post()` (`post` and `reverse`); a post grant needs no chart grant. Books are the chart's books: a post to `book('acme-srl')` checks each line's account in that book of the chart, in the same transaction.
+
+```typescript
+export class IssueInvoice extends WaldeApi {
+  readonly inputSchema = IssueInvoiceInputSchema;
+  readonly permissions = [Sales.grant().read().post()];
+
+  async handler(input: IssueInvoiceInput) {
+    const book = this.cloud().ledger(Sales).book(input.companyId);
+    const posted = await book.entries().post({
+      id: `invoice-${input.invoiceId}`,              // the idempotency key
+      date: '2026-12-17',                            // stored as given; listings order by recording time
+      description: `Invoice ${input.invoiceId}`,
+      lines: [
+        { account: '1200', currency: 'EUR', debit: 122000n },   // minor units, bigint
+        { account: '4000', currency: 'EUR', credit: 100000n },
+        { account: '2200', currency: 'EUR', credit: 22000n, memo: 'VAT 22%' },
+      ],
+      metadata: { invoiceId: input.invoiceId },      // any JSON object, at most 16 KB
+    }).resolve();
+    if (posted.isErr()) {
+      throw posted.error;                            // WaldeLedgerError, see below
+    }
+    return { outcome: posted.value.outcome };        // 'posted', or 'duplicate' for a repeat of the same entry
+  }
+}
+```
+
+An entry has 2 to 10 lines, each with exactly one of `debit` or `credit`, and its lines balance per currency, with no conversion. Each line's account must be `active` in the chart with the line's currency. Posting the same `id` again with the same content answers `duplicate` and writes nothing, so retries are safe; other content fails with `idempotency-conflict`. Entries are immutable: correct one by reversing it.
+
+```typescript
+await book.entries().reverse('invoice-42', { date: '2026-12-18', description: 'Credit note' }).resolve();
+```
+
+A reversal posts `reversal:<id>` with every line flipped, at most once per entry, and works even after the entry's accounts are deactivated. The original then reads `reversedBy: 'reversal:<id>'`.
+
+### Balances and reads
+
+```typescript
+const receivables = (await book.balance({ account: '1200' }).resolve()).unwrap();
+// { account, currency, type, normalBalance, debits, credits, net, balance, updatedAt }, amounts in bigint
+const some = (await book.balances({ accounts: ['1200', '4000'] }).resolve()).unwrap();   // up to 100
+const trial = (await book.trialBalance().resolve()).unwrap();   // groups by type, totals per currency
+const page = (await book.entries().list().from('2026-12-01T00:00:00.000Z').limit(50).resolve()).unwrap();
+const history = (await book.lines({ account: '1200' }).cursor(page.nextCursor).resolve()).unwrap();
+const books = (await this.cloud().ledger(Sales).books().list().resolve()).unwrap();
+```
+
+`net` is debits minus credits; `balance` is positive on the account's normal side, so revenue and payables read positive. An account of the chart never posted reads zeros. `trialBalance()` is a consistent snapshot for books of up to 100 posted accounts; listings page by recording time with `from`, `to`, `limit` (1 to 100), and `cursor`. Reads of a book never posted fail with `book-not-found`.
+
+Refusals resolve to `WaldeLedgerError` with a `reason`: `invalid-entry`, `line-count`, `unbalanced`, `metadata-too-large`, `unknown-account`, `account-deactivated`, `currency-mismatch`, `idempotency-conflict`, `already-reversed`, `not-reversible`, `entry-not-found`, `book-not-found`, `contention`, or `snapshot-unavailable`. An operation without its grant resolves to `WaldeLedgerAccessError`.
+
+### Throughput
+
+Every post to a book updates that book's balances, so one book sustains about 250 two-line posts per second, fewer for entries touching many accounts, and one account posted by every entry (a cash or clearing account) sustains less. When concurrent posts keep colliding, the post fails with `contention`: retry it with the same `id`. A flow that needs more should spread posts over several books, for example one per company or per month. Removing a protected ledger takes two pushes, as for a store. Under `walde dev`, ledgers live under `dev/cloud/.walde/stores/.ledger/`.
 
 ## User pools
 
