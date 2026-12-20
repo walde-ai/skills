@@ -1,6 +1,6 @@
 {
   "name": "@walde.ai/skills",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Agent skills that teach external AI builders how to build on Walde",
   "scripts": {

@@ -86,3 +86,45 @@ You rely on abstractions and not on concretions.
 ### Factories
 
 You extensively use factories to create instances of classes. A factory is a class with a `create()` method that returns an instance of a class. Factories have dependencies injected via constructor. Always use factory classes, and not factory static methods, as this allows for dependency injection.
+
+## Coupling
+
+Every dependency is a reason for a component to change. You keep each dependency explicit, direct, and pointed at what the component actually uses.
+
+### Depend on what you use, not on what produces it
+
+When component A needs C, A depends on C directly, even when C happens to exist because of B. If A depends on B only because B creates, loads, or triggers C as a side effect, A is coupled to B's internals: a change to how B works breaks A, although A never cared about B. Find the thing A really consumes, give it a name and a port, and inject it.
+
+```ts
+// Incorrect: the renderer needs the theme, but depends on the session because loading a session happens to load the theme
+class PageRenderer {
+  constructor(private readonly session: UserSession) {}
+  render(page: Page): Html {
+    return renderWith(page, this.session.loadedTheme);
+  }
+}
+
+// Correct: the renderer depends on the theme it uses
+class PageRenderer {
+  constructor(private readonly theme: ThemeProvider) {}
+  render(page: Page): Html {
+    return renderWith(page, this.theme.current());
+  }
+}
+```
+
+### No hidden ordering
+
+A component never relies on another call having happened first ("call `init()` before `send()`", "the cache is warm because the login ran"). When an operation needs something prepared, it receives the prepared value as input or as an injected dependency, or it prepares the value itself. A required order the types do not enforce is a bug waiting for a refactor.
+
+### Do not reach through objects
+
+A component talks to its direct dependencies, not to the dependencies of its dependencies. A chain such as `order.customer().account().billingAddress()` couples the caller to three structures it does not own. Ask the direct dependency for what you need, or inject the thing at the end of the chain.
+
+### No shared mutable state as a channel
+
+Two components never communicate by writing to and reading from shared mutable state (a global, a module variable, a mutable field of a shared object). The reader then depends on every writer and on the timing between them. Pass the value explicitly, through an input, a return value, or a port.
+
+### Depend on the narrowest contract
+
+A component depends on an interface that holds only the operations it calls. When it uses one method of a broad service, it depends on a port with that one method, implemented by the service, so a change to the rest of the service cannot reach it.
