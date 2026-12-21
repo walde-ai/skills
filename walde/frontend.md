@@ -67,6 +67,17 @@ Keep `url: window.location.origin`: one build is served by every stage's site, a
 
 `useContent(key)` returns `{ content, isLoading, error }` reactive refs and refetches when the key changes. `useContentList()` returns the manifest as `{ contents, isLoading, error }`. `useArticle(slug)` finds the content entry whose key contains the slug and returns `{ article, isLoading, error }` with `article.body` rendered to HTML. `useArticles()` lists the site's native posts as `{ slug, name }` (custom-format posts are not articles); `useArticle` likewise resolves a slug to a native post only. The composables throw a `WaldeUsageError` when used outside a plugin scope.
 
+`useWalde()` returns the SDK client the plugin created. Use it wherever code needs the SDK itself, for example to call Cloud APIs, instead of a second `MakeWalde({ url })`: it shares the plugin's session and caches. Call it in a component's `setup()` or another composable; code that wires the app in `main.ts` calls it through `app.runWithContext`, after `app.use(createWalde(...))`:
+
+```typescript
+import { createWalde, useWalde } from '@walde.ai/vue';
+
+app.use(createWalde({ url: window.location.origin, serviceWorker: false }));
+const api = app.runWithContext(() => useWalde()).cloud().api();
+```
+
+It throws a `WaldeUsageError` outside `setup()` or `runWithContext`, and in an app that did not install the plugin.
+
 ## Authentication
 
 When a site declares one or more user pools, `walde.auth()` targets the default pool and `walde.auth('staff')` targets a named pool. The SDK reads `/_walde/manifests/user-pools.json` from the site origin on first use, so the frontend never copies a Cognito pool ID, client ID, or region into configuration.
@@ -158,6 +169,22 @@ Under `walde dev`, the local server speaks the same SRP protocol at `/_walde/aut
 
 When calling Cloud APIs through `walde.cloud().api().<name>(...)`, the SDK reads the `apis` member of `/_walde/manifests/user-pools.json`, refreshes an active session token within five minutes of expiry, and sends `Authorization: Bearer <token>` automatically on the `GET` (no input) or `POST` (with input) request the call already uses. Public endpoints receive no token, multi-pool endpoints pick the first accepted pool with an active session in declaration order, and UI code writes no token-handling or header boilerplate.
 
+### Authentication outside a browser
+
+In Node (a CLI, a script, a test), `MakeWalde({ url })` keeps the session in memory: a sign-in through `walde.auth()` authenticates every later `walde.cloud().api()` call of the same instance, and the session ends with the process. To keep it across processes, pass an `authStorage`: any object with synchronous `getItem`, `setItem`, and `removeItem`, such as a JSON file only the user can read. The SDK stores one item per pool under `walde.auth.<pool>`, reads it back in the next process, and clears it on sign-out.
+
+```typescript
+import { MakeWalde, type WaldeAuthStorage } from '@walde.ai/sdk';
+
+const authStorage: WaldeAuthStorage = new FileAuthStorage('~/.my-cli/session.json'); // your own class
+const walde = MakeWalde({ url: 'https://<your-site-origin>', authStorage });
+
+await walde.auth().user({ email: 'ada@example.com' }).password(password).signIn().resolve();
+const profile = await walde.cloud().api().getProfile().resolve(); // sends Authorization: Bearer <token>
+```
+
+The stored values are tokens: write the file with permissions only the user can read. In the browser, leave `authStorage` out: sessions stay in `localStorage` and follow other tabs.
+
 ## Authentication in Vue components
 
 `useAuth()` gives a component the default pool's session as reactive state, next to the same `auth` chain shown above; `useAuth('staff')` does the same for a named pool, and a name the project does not declare does not compile. It works with or without the plugin: without one it uses a single shared `MakeWalde()` for the page.
@@ -241,6 +268,20 @@ router.beforeEach(authGuard({ signIn: '/login', forbidden: '/forbidden' }));
 `true` admits any signed-in user of the default pool, `groups` admits members of any listed group, and `pool` switches to a named pool; group names are checked against that pool at compile time. A signed-out visitor goes to `/login?redirect=<original path>`, a signed-in user outside the groups goes to `/forbidden`, and on the sign-in page `redirectBack()` returns to the original path, replacing the history entry, or to `/` when the `redirect` value is missing or not a path on this site.
 
 Route guards only shape the interface: anyone can read the bundle and call the API directly. The Cloud API's `auth` member is what protects the data, so declare the same rule there.
+
+## File uploads and public files
+
+A visitor's file goes straight from the browser to the site's file storage. The page asks a Cloud API for an upload target, which the handler mints for one path and one content type (see `backend.md`, "Upload targets"), and uploads the `File` of an `<input type="file">` with it. A file of a public store is then shown at its address, computed without a request:
+
+```typescript
+const requested = await walde.cloud().api().avatarUpload({ contentType: file.type }).resolve();
+if (requested.isErr()) throw new Error(requested.error);
+const uploaded = await walde.files().upload(requested.value.target, file).resolve();
+if (uploaded.isErr()) throw uploaded.error;          // WaldeFilesError: upload-refused or target-expired
+const src = walde.files('avatars').url(`users/${userId}.png`);
+```
+
+`upload-refused` means the file is of another type or larger than the store accepts, and `target-expired` that the ten minutes passed: ask for a new target. The upload reports no progress. The page names a store by its file name and never imports its class: `walde files create`, `walde dev`, and the push regenerate the registry in `dev/ui/types/walde-cloud-api/index.d.ts` that types the names, so a name the project does not declare is a compile error. `url` exists only on a public store; a private file reaches the page through a download target a handler returns, opened with `window.open(target.url)`. Never build a `/_walde/files/` address by hand. A replaced public file shows within five minutes, so write a new path when a change must show at once.
 
 ## Two platform behaviours to know
 

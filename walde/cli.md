@@ -69,7 +69,14 @@ $ walde push
   dev/cloud/src/tasks/cleanup.ts(14,30): error TS2684: ... missing permission: add .grant().write() for this store to readonly permissions
 ```
 
-When a store's current schema uses constructs that cannot export to JSON Schema (such as `.transform()` or `z.date()`), the push succeeds and prints one warning per affected store. When the project declares user pools, the push prints the `Auth summary (<defaultPool>):` below the cloud code step.
+When a store's current schema uses constructs that cannot export to JSON Schema (such as `.transform()` or `z.date()`), the push succeeds and prints one warning per affected store. When the project declares user pools, the push prints the `Auth summary (<defaultPool>):` below the cloud code step; when it declares triggers, the push then prints one row per trigger, the task, the trigger id, its kind and what it does:
+
+```text
+Triggers (3):
+  daily-lead-digest  nightly  schedule  every day at 08:00 Europe/Rome
+  sync-crm           poll     schedule  every 15 minutes
+  sync-crm           on-lead  event     lead.created
+```
 
 Once the platform has applied the cloud code, the push prints what the deploy changed under the cloud code step:
 
@@ -183,7 +190,57 @@ A failed deployment prints `Failed` and `Reason`, a running one `In progress  si
 
 ## Cloud code scaffolding
 
-`walde task create --name <Name> --kind <kind> [--target-path <path>]` scaffolds a new task in `dev/cloud/src/tasks/` (only `--kind api` is supported today), along with its contracts file under `dev/cloud/src/contracts/` and an entry in `dev/ui/types/walde-cloud-api/index.d.ts`. `--name` takes the PascalCase class name (`ContactForm`); the kebab-case file name and camelCase registry key derive from it. `Ping` and `Sping` are refused, because API Gateway reserves `/ping` and `/sping`. The command also adds `zod` to `dev/cloud/package.json` when missing.
+`walde task create --name <Name> --kind <kind> [--target-path <path>]` scaffolds a new task in `dev/cloud/src/tasks/`. With `--kind api` it writes the contracts file under `dev/cloud/src/contracts/` and an entry in `dev/ui/types/walde-cloud-api/index.d.ts`, and adds `zod` to `dev/cloud/package.json` when missing; `--name` takes the PascalCase class name (`ContactForm`), and the kebab-case file name and camelCase registry key derive from it. For an API task, `Ping` and `Sping` are refused, because API Gateway reserves `/ping` and `/sping`.
+
+`walde task create --name <Name> --kind task --trigger event --event <name> [--trigger-id <id>]` scaffolds a task that runs when the application event is published. It writes the definition file of the event under `dev/cloud/src/contracts/<event name with dots as dashes>.ts` — its payload schema as `<Name>PayloadSchema` with an empty `z.strictObject({})` under a TODO, the type it infers, and the `WaldeEvent.define(...)` constant named after the event in PascalCase — and the task file, which takes its `inputSchema` and input type from the definition and subscribes with `WaldeTrigger.event(...)` under the trigger id (`on-<event name with dots as dashes>` unless `--trigger-id` names one). It writes no registry entry, and refuses when the definition file exists already: import the existing constant and write the task by hand. `--event` takes an event name such as `lead.created`; the prefixes `notification.` and `walde.` belong to the platform.
+
+```text
+$ walde task create --name OnLeadCreated --kind task --trigger event --event lead.created
+Created task 'OnLeadCreated' (kind: task)
+  Task:       dev/cloud/src/tasks/on-lead-created.ts
+  Contracts:  dev/cloud/src/contracts/lead-created.ts
+  Event:      lead.created
+  Trigger id: on-lead-created
+```
+
+`walde task create --name <Name> --kind task --trigger schedule (--every <duration> | --daily <HH:MM> --time-zone <name>) [--trigger-id <id>]` scaffolds a task that runs on a schedule: it declares `WaldeInput.none()`, writes the schedule under the trigger id (`schedule` unless `--trigger-id` names one), and writes no contracts file and no registry entry. `--every` takes a duration (`15m`, `2h`, `1d`); `--daily` takes a 24-hour `HH:MM` and requires `--time-zone`, an IANA name such as `Europe/Rome` or `UTC`. A schedule trigger without a when is refused, because a schedule runs on its own once deployed:
+
+```text
+$ walde task create --name NightlyDigest --kind task --trigger schedule --daily 08:00 --time-zone Europe/Rome
+Created task 'NightlyDigest' (kind: task)
+  Task:       dev/cloud/src/tasks/nightly-digest.ts
+  Trigger:    schedule (every day at 08:00 Europe/Rome)
+  Trigger id: schedule
+
+$ walde task create --name Oops --kind task --trigger schedule
+walde task create --trigger schedule requires --every <duration> (15m, 2h, 1d) or --daily <HH:MM> with --time-zone <name>: a schedule runs on its own once deployed, so choose when.
+```
+
+`walde task run <task> --trigger <triggerId> [--data <json>] [--format json] [--port <port>]` delivers one trigger of a task to the running `walde dev`, which runs the task the way a deployed queue would, and prints the outcome. On an event trigger `--data` carries the event's payload and is required (`An event trigger needs --data with the event payload.`); the line then reads `<task>/<triggerId> (event): succeeded in 9 ms`. Under `walde dev` a schedule never fires by itself: the server lists the triggers at startup (`Local trigger: nightly-digest/schedule  schedule  every day at 08:00 Europe/Rome  (run: walde task run nightly-digest --trigger schedule)`) and this command is how one runs. The exit code is 0 when the task succeeded and 1 otherwise; `--data` delivers that JSON in place of the schedule's static input, `--format json` prints the outcome document, and `--port` names a dev server started on another port than 3001. An unknown task or trigger, a `walde dev` that is not running, and a payload the task refuses all exit with 1; a refused payload is also appended to `dev/cloud/.walde/dead-letters/<task>/<triggerId>.jsonl`, the local stand-in for the dead-letter queue.
+
+```text
+$ walde task run nightly-digest --trigger schedule
+nightly-digest/schedule (schedule): succeeded in 12 ms
+
+$ walde task run data-retention --trigger purge --data '{"olderThanDays":"30"}'
+data-retention/purge (schedule): rejected: Invalid input: olderThanDays (Expected number, received string) — saved to dev/cloud/.walde/dead-letters/data-retention/purge.jsonl
+
+$ walde task run sync-crm --trigger on-lead --data '{"leadId":"l-2"}'
+sync-crm/on-lead (event): succeeded in 9 ms
+```
+
+### walde event emit
+
+`walde event emit <name> --data <json> [--target-path <path>] [--port <port>] [--format json]` publishes an application event to the tasks of the running `walde dev` that subscribe to its name, which run the way a deployed event queue would make them. It requires `--data` with a JSON object, the payload of the event, and prints one line per subscriber with its outcome; the exit code is 0 after the deliveries are printed, whatever a subscriber did, because a publish's success never depends on a subscriber. It reads the workspace's task files before any request and exits with 1 when no task of the project subscribes to the name, listing the events it does subscribe to; it also exits with 1 when `walde dev` is not running. `--format json` prints `{"name","eventId","delivered"}`.
+
+```text
+$ walde event emit lead.created --data '{"leadId":"l-1"}'
+Published lead.created (event 94d1b0f2-1c1e-4a3a-9d0b-2f3f6c7c8e9a) to 1 task
+  sync-crm/on-lead  succeeded in 8 ms
+
+$ walde event emit lead.creted --data '{"leadId":"l-1"}'
+No task subscribes to lead.creted. Subscribed events: lead.created.
+```
 
 `walde api create --name <Name> [--target-path <path>]` is the legacy alias for `walde task create --kind api`. It writes to `dev/cloud/src/apis/` when `apis/` exists and `tasks/` does not, otherwise to `dev/cloud/src/tasks/`. See the backend file of this skill for what the scaffold contains.
 
@@ -219,6 +276,41 @@ The second command exits with 1, as does `--sort-key` on a store without a sort 
 `walde store put <store> --file <path> [--site-id <siteId>] [--target <stageName>]` creates or replaces a document from a JSON file holding the full document, partition key (and sort key, when the store has one) included. The platform validates it against the store's current schema, stamps `schemaVersion`, and lists one issue per line on rejection.
 
 `walde store delete <store> --key <key> [--sort-key <value>] [--confirm] [--site-id <siteId>] [--target <stageName>]` permanently deletes a document, taking `--sort-key` as `get` does, asking for confirmation unless `--confirm` is passed. Deleting a missing key succeeds.
+
+## File stores
+
+`walde files create --name <Name> [--public --accept <contentType>...]` scaffolds `dev/cloud/src/files/<name>.ts`. Without `--public` the store is private and `--accept` is optional; with `--public`, pass `--accept` at least once with types from the safe list in `backend.md` ("Public file stores"). The command never overwrites a file.
+
+```
+$ walde files create --name Avatars --public --accept image/png --accept image/jpeg
+✓ Created file store 'Avatars'
+  Store: dev/cloud/src/files/avatars.ts
+  Class: Avatars
+```
+
+The other commands act on a deployed site, take `--site-id <siteId>` and `--target <stageName>` as the store commands do, and exit with 1 on a failure, printing the cause on stderr:
+
+```
+$ walde files list
+NAME       ACCESS    MAX SIZE   PROTECTED
+avatars    public    2 MiB      yes
+contracts  private   10 MiB     yes
+
+$ walde files ls avatars --prefix users/
+PATH                 SIZE    MODIFIED
+users/ada.png        48213   2026-12-18 10:12
+
+$ walde files put avatars --path users/grace.png --file ./grace.png
+✓ Saved users/grace.png in file store 'avatars'
+
+$ walde files get avatars --path users/ada.png --out ./ada.png
+✓ Downloaded users/ada.png from file store 'avatars' to ./ada.png
+
+$ walde files delete avatars --path users/grace.png --confirm
+✓ Deleted users/grace.png from file store 'avatars'
+```
+
+`ls` takes `--cursor` for the next page and `--json` for `{ "items": [...], "nextCursor": "" }`. `get` without `--out` prints the file's path, size, content type, and modification instant as JSON. `put` derives the content type from common extensions and asks for `--content-type` for any other file; the store's `accept` and size limit apply as they do to a browser upload, and a refusal names the rule broken. `delete` asks for `--confirm` and succeeds when the file is already gone. These commands never need a handler: use them to seed a store, check what a visitor uploaded, or clean up after a test.
 
 ## Charts of accounts and accounts
 
@@ -436,6 +528,99 @@ A brief is the living specification of a change to a project. It moves through t
 ## Reading a deployed site
 
 `walde frontend content --url <siteUrl> (--id <id> | --name <name> | --key <key>) [--locale <code>]` fetches one rendered content item from a site's public content endpoint (locale default `en-us`). `walde frontend manifest list --url <siteUrl>` prints the site's public content manifest. Both show what a deployed site serves, without credentials.
+
+## Billing
+
+`walde billing` manages the signed-in account's plan, credits, and invoices. Only account owners can use it; for anyone else every command prints `Error: Only account owners can manage billing.` Entering a card and confirming a payment with the bank happen in the hub's Billing page, never in the terminal. Every command prints `Error: <message>` and exits 1 on any failure, and exits 0 on success. Amounts print in euros, dates in the machine's local time.
+
+`walde billing status [--json]` shows the plan, the next renewal (or the scheduled change, or the end date), the credits, and the card:
+
+```text
+$ walde billing status
+Plan      Pro, 150.00 EUR a month + VAT
+Renews    19 Jan 2027, 184.50 EUR incl. VAT
+Credits   7.74 available (plan 1.24 of 3, purchased 6.50)
+Card      Visa ending 4242, expires 08/28
+```
+
+A scheduled downgrade replaces `Renews` with `Changes   to Lite on 19 Jan 2027, 12.30 EUR incl. VAT`, a cancellation with `Ends      19 Jan 2027`; without a plan it prints `Plan      none` and `Card      none` when no card is saved. `--json` prints the status as the SDK answers it, with the credits figures added as `credits`.
+
+`walde billing plans [--json]` lists the plans; `*` marks the plan in force:
+
+```text
+$ walde billing plans
+       Price                      Includes
+Lite   10.00 EUR a month + VAT    1 project, 5 GB storage, 10 GB transfer, 1M API requests, 5 GB-h compute
+Pro *  150.00 EUR a month + VAT   3 credits a month, 1 project, 5 GB storage, 10 GB transfer, 1M API requests, 5 GB-h compute
+```
+
+`walde billing plan <productId> [--yes] [--accept-terms]` subscribes without a plan, upgrades at once to a dearer plan (the rest of the period is prorated), and schedules a cheaper plan for the renewal. A charge always pays with the saved card, and shows the amounts before asking:
+
+```text
+$ walde billing plan pro
+Upgrade to Pro
+  Pro, 2 to 19 Jan     76.77 EUR
+  VAT 23%              17.66 EUR
+  Due today            94.43 EUR
+Then 184.50 EUR / month from 19 Jan.
+Pay 94.43 EUR with Visa ending 4242? (y/N) y
+Pro is active.
+
+$ walde billing plan lite
+Change to Lite? Starts on 19 Jan 2027. (y/N) y
+Lite starts on 19 Jan 2027.
+```
+
+`walde billing cancel [--yes]` ends the plan at the end of the period (`Cancel Pro? Pro stays until 19 Jan 2027. (y/N)`, then `Pro ends on 19 Jan 2027.`); `walde billing keep` undoes a scheduled cancellation or downgrade (`Pro renews on 19 Jan 2027.`).
+
+`walde billing buy <quantity> [--yes] [--accept-terms]` buys whole credits, from 1 to 200, with the saved card:
+
+```text
+$ walde billing buy 5
+  5 credits           250.00 EUR
+  VAT 23%              57.50 EUR
+  Total               307.50 EUR
+Pay 307.50 EUR with Visa ending 4242? (y/N) y
+5 credits added.
+```
+
+A consumer account also accepts the terms and conditions before paying (`I accept the terms and conditions (<url>). (y/N)`). `--yes` answers every question yes and `--accept-terms` the terms question; without a terminal a question its flag does not answer fails with `Error: no terminal to confirm. Pass --yes.` (or `--accept-terms`). When the total changed between the quote and the charge, nothing is charged and the command shows the new amounts and asks again. The refusals print the reason and charge nothing:
+
+```text
+Error: Add a card in the hub first: https://hub.walde.ai/settings/billing
+Error: Add billing details in the hub first: https://hub.walde.ai/settings/billing
+Error: Card declined: insufficient funds. Nothing was charged.
+Error: Your bank asks to confirm this payment. Pay in the hub: https://hub.walde.ai/settings/billing. Nothing was charged.
+Error: Contact support to change your plan.
+Error: Buy between 1 and 200 credits.
+```
+
+The hub address is the one of the environment the CLI is configured for. A payment the bank must confirm is abandoned before the error prints, so nothing stays open.
+
+`walde billing auto-top-up` shows auto top-up; `set --below <credits> --buy <credits> --limit <eur>` saves it and turns it on, `on` and `off` switch it with the saved figures (`off` prints `Auto top-up is off.`):
+
+```text
+$ walde billing auto-top-up set --below 1 --buy 5 --limit 615
+Auto top-up is on: below 1 credit, buy 5, up to 615.00 EUR a month.
+$ walde billing auto-top-up
+Auto top-up    On
+Below          1 credit
+Buy            5 credits
+Monthly limit  615.00 EUR
+```
+
+Its refusals print the sentence alone and exit 1: `Minimum 1 credit`, `At least 307.50 EUR, one top-up`, `At most 10,000.00 EUR`, `Add a card first: https://hub.walde.ai/settings/billing`.
+
+`walde billing invoices [--limit <n>] [--before <invoiceId>] [--json]` lists the paid invoices, newest first (24 by default, 50 at most), and ends with `Older: walde billing invoices --before <invoiceId>` when there are more:
+
+```text
+$ walde billing invoices
+Date          Number           Description                              Total        Status
+19 Dec 2026   WLD-2026-0187    Pro plan, 19 Dec 2026 to 19 Jan 2027     184.50 EUR   Paid
+2 Dec 2026    WLD-2026-0171    5 credits                                307.50 EUR   Paid
+```
+
+`walde billing invoice <number>` prints the invoice's PDF address; it takes the number (`WLD-2026-0187`, looked up among the latest 200 invoices) or the invoice id (`in_...`).
 
 ## Raw API access
 

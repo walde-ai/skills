@@ -178,6 +178,21 @@ const live = (await project.stage({ name: 'prod' }).deployment().status().resolv
 
 The store browser chain, `admin.site({ id }).stores()`, is described in `backend.md` under "Browsing and editing from the admin SDK".
 
+The file store chain, `admin.site({ id }).files()`, lists a site's file stores and reaches one by name, gated by the `dev.files.list`, `dev.files.read`, and `dev.files.write` permissions and never by handler grants:
+
+```typescript
+const stores = (await admin.site({ id: siteId }).files().list().resolve()).unwrap();   // [{ name, access, accept, maxSizeBytes, terminationProtection }]
+const contracts = admin.site({ id: siteId }).files().store({ name: 'contracts' });
+const page = (await contracts.list({ prefix: 'acme/2026/' }).limit(100).resolve()).unwrap();   // { items: [{ path, size, modifiedAt }], nextCursor }
+const file = (await contracts.get({ path: 'acme/2026/contract-42.pdf' }).resolve()).unwrap();   // Option<WaldeFile>
+const target = (await contracts.download({ path: 'acme/2026/contract-42.pdf' }).resolve()).unwrap();   // { path, url, expiresAt }, five minutes
+await contracts.put({ path: 'acme/2026/contract-43.pdf', file: './contract-43.pdf', contentType: 'application/pdf' }).resolve();   // node only
+await contracts.download({ path: 'acme/2026/contract-42.pdf', destPath: './contract-42.pdf' }).resolve();   // node only
+await contracts.delete({ path: 'acme/2026/contract-42.pdf' }).resolve();
+```
+
+A store name, a path, and a prefix are validated when the chain is built. `put` takes the content type as given and obeys the store's `accept` and size limit. A refusal resolves to the server's message, never a throw.
+
 The chart of accounts chain manages the accounts of one book, with the same results and `WaldeChartError` reasons as a handler (see `backend.md`, "Ledgers and charts of accounts"). It is gated by the `dev.chart.read` and `dev.chart.manage` permissions and returns properties as stored:
 
 ```typescript
@@ -245,4 +260,52 @@ Saved values reach every Cloud API Lambda of the site on their own; `ready` wait
 
 ## Usage
 
-`admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, and the plan's allowances), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
+`admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, the plan's allowances, and `planName`, the live plan's name or `""` without one), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
+
+## Billing
+
+`admin.billing()` manages the signed-in tenant's plan, credits, card, and invoices, as `walde billing` and the hub's Billing page do. Only account owners (root users) may use it: anyone else, and every scope token, gets a `WaldeBillingError` with `reason` `forbidden`. A card is entered only in the hub, through Stripe's card field, so a script pays with the card already saved there.
+
+```typescript
+import { mintBillingRequestId } from '@walde.ai/sdk';
+
+const billing = admin.billing();
+const status = (await billing.status().resolve()).unwrap();
+// status.plan (null without one), status.scheduledChange, status.renewal, status.paymentMethod, status.details
+const catalog = (await billing.catalog().resolve()).unwrap();
+// catalog.plans, catalog.credit (amountEurcent, maxQuantity), catalog.countries, catalog.termsUrl
+
+const quote = (await billing.quote({ kind: 'credits', productId: '', priceId: '', quantity: 5 }).resolve()).unwrap();
+const bought = await billing.credits().buy({
+  quantity: 5, paymentMethod: { kind: 'saved' },
+  expectedTotalEurcent: quote.totalEurcent, termsAccepted: false, requestId: mintBillingRequestId(),
+}).resolve();
+if (bought.isErr()) {
+  console.error(bought.unwrapErr().message); // Card declined: insufficient funds. Nothing was charged.
+} else if (bought.unwrap().status === 'requires-action') {
+  await billing.payment({ paymentId: bought.unwrap().paymentId }).abandon().resolve(); // the bank must confirm: pay in the hub
+}
+
+await billing.plan().change({ productId: 'lite', priceId: 'monthly', expectedTotalEurcent: 0,
+  termsAccepted: false, requestId: mintBillingRequestId() }).resolve();   // ok({ change: 'downgrade', payment: null })
+await billing.plan().keep().resolve();                                     // undoes the scheduled downgrade
+const page = (await billing.invoices().list({ limit: 24, before: '' }).resolve()).unwrap();
+const pdf = (await billing.invoice({ invoiceId: page.invoices[0].invoiceId }).pdfUrl().resolve()).unwrap();
+```
+
+Every amount is an integer in euro cents (`totalEurcent`), net of VAT for prices and including it for totals; instants are epoch milliseconds. A charge (`plan().subscribe()`, an upgrade through `plan().change()`, `credits().buy()`) sends the total of the quote it showed as `expectedTotalEurcent`: when the total changed in between, nothing is charged and the error's `reason` is `total-changed`, so quote again. `requestId` is a ULID minted once per purchase and reused on a retry, so a repeated call charges once. `termsAccepted: true` is required for a consumer account. A charge answers `{ paymentId, status }`: `succeeded`, or `requires-action` when the bank asks to confirm, which only the hub can complete; abandon it so nothing stays open.
+
+`plan().change()` upgrades at once to a plan that includes more (the rest of the period is prorated and paid now with the saved card) and schedules any other plan for the renewal; `plan().cancel()` ends the plan at the renewal, and `plan().keep()` undoes a scheduled cancellation or downgrade. Credits sell in whole credits from 1 to `catalog.credit.maxQuantity`. `details().set(body)` saves the billing details and `details().checkTaxId({ country, taxId })` answers `verified`, `unverified`, `unavailable`, or `pending`. `invoices().list({ limit, before })` answers the paid invoices newest first (`limit` 1 to 50, pass `next` as `before` for the next page, `""` on the last), and `invoice({ invoiceId }).pdfUrl()` the document's current address.
+
+`autoTopUp()` buys credits with the saved card when the balance falls below a threshold, at most up to a monthly limit:
+
+```typescript
+const auto = (await billing.autoTopUp().get().resolve()).unwrap();
+// auto.settings (thresholdMicroCredits, amountCredits, monthlyLimitEurcent), auto.minimumThresholdMicroCredits,
+// auto.state.status: 'off' | 'on' | 'failed' | 'waiting' | 'capped'
+await billing.autoTopUp().set({ enabled: true, thresholdMicroCredits: 1_000_000, amountCredits: 5, monthlyLimitEurcent: 61_500 }).resolve();
+```
+
+The threshold is at least `minimumThresholdMicroCredits`, the amount whole credits from 1 to 100, and the monthly limit at least one top-up's total and at most 10,000.00 EUR; a refusal's `reason` is `auto-top-up-threshold`, `auto-top-up-amount`, `auto-top-up-limit`, or `card-required` without a saved card. `enabled: false` turns it off and keeps the figures. A `waiting` top-up needs the bank's confirmation, which only the hub completes.
+
+A refusal is a `WaldeBillingError`: `reason` is one of `WALDE_BILLING_ERROR_REASONS` (such as `card-declined`, `card-required`, `details-missing`, `plan-managed`, `quantity`) and the message the sentence to show. A platform without billing resolves to `WaldeConfigurationError` (`This platform version has no billing.`).

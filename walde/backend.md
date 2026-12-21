@@ -1,18 +1,18 @@
 # Backend: Cloud API handlers and stores
 
-Serverless functions and native document stores the Walde way, plus the map of everything a Walde backend can be. In the workspace you author two backend primitives: Cloud API handlers, which receive validated input, compute a response, and optionally relay a notification, and native document stores, which persist structured documents per site. When a feature needs more than handlers and stores can do, the capability scope below states where that work comes from.
+Serverless functions and native document stores the Walde way, plus the map of everything a Walde backend can be. In the workspace you author four backend primitives: Cloud API handlers, which receive validated input, compute a response, and optionally relay a notification or publish an event; scheduled and event-driven tasks, which run when a schedule says so or when an event is published; native document stores, which persist structured documents per site; and file stores, which keep the files your handlers store and your visitors upload, and serve them privately or from the site's origin. When a feature needs more than handlers, tasks and stores can do, the capability scope below states where that work comes from.
 
 ## The backend capability scope
 
 Be explicit about which side of this scope a feature falls on when you plan or scope backend work, because the two sides are built differently.
 
-The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, and native document stores. Build these directly and feature-complete; no one else is involved.
+The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, and file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address. Build these directly and feature-complete; no one else is involved.
 
-Beyond the native surface, Walde supports payments, independent running containers and scheduled jobs (crons), an events system, AI agents running as part of the product, and storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
+Beyond the native surface, Walde supports payments, independent running containers, AI agents running as part of the product, storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
 
 ## One task per file
 
-Walde models backend work around `WaldeTask`, an executable unit with an input schema, triggers, `permissions` (grants on stores and user pools), environment declarations, and a `handler`. `WaldeApi` extends `WaldeTask` as the HTTP-oriented specialization served at `/_walde/api/<kebab-name>`.
+Walde models backend work around `WaldeTask`, an executable unit with an input schema, triggers, `permissions` (grants on stores and user pools), environment declarations, and a `handler`. `WaldeApi` extends `WaldeTask` as the HTTP-oriented specialization served at `/_walde/api/<kebab-name>`; a plain `WaldeTask` is reached only through its triggers: a schedule, or an application event (see Scheduled tasks and Event-driven tasks below).
 
 Each task is a file under `dev/cloud/src/tasks` (legacy workspaces using `dev/cloud/src/apis` continue to work), exporting a named class whose name is the exact PascalCase form of the file stem:
 
@@ -36,6 +36,150 @@ export class MyApi extends WaldeApi<MyApiInput, MyApiOutput> {
 Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
 
 Tasks run on Node.js 22, so a task may import the Node.js built-ins (`node:crypto`, `node:fs`, `Buffer`, `process`). The cloud package `walde init` scaffolds declares `@types/node`, which the type-check of `walde push` and `walde dev` needs to resolve them. In a workspace whose `dev/cloud/package.json` lacks it, the push fails with `TS2307: Cannot find module 'node:crypto'` and a hint; run `npm install --save-dev @types/node@22` in `dev/cloud`.
+
+## Scheduled tasks
+
+A scheduled task is a plain `WaldeTask` that runs when a schedule says so: a nightly digest, a periodic sync, a monthly cleanup, a one-off launch. You write the schedule as a sentence and never meet a cron expression unless the calendar rule needs one. `walde push` deploys one EventBridge Scheduler schedule per trigger, in the time zone you name.
+
+Scaffold one with `walde task create --kind task --trigger schedule` and say when it runs, through `--every <duration>` (`15m`, `2h`, `1d`) or `--daily <HH:MM>` with `--time-zone <name>`; `--trigger-id <id>` names the trigger (`schedule` by default). The scaffold declares `WaldeInput.none()` and writes no contracts file and no registry entry, because the task has no HTTP contract. Other calendar forms, static inputs and `once` you write by hand:
+
+```typescript
+import { ScheduleTriggerSource, WaldeSchedule, WaldeTask, WaldeTrigger } from '@walde.ai/sdk';
+
+export class RegionSync extends WaldeTask<PollInput, void, ScheduleTriggerSource<PollInput>> {
+  readonly inputSchema = PollInputSchema; // z.strictObject({ region: z.literal('eu'), maxBatch: z.string() })
+  readonly triggers = [
+    WaldeTrigger.schedule('poll', WaldeSchedule.every(15).minutes().withInput({ region: 'eu', maxBatch: '100' })),
+  ];
+
+  async handler(input: PollInput): Promise<void> {
+    const source = this.context.event.source;
+    this.context.logger.info('poll', { triggerId: source.triggerId, at: source.scheduledTime, region: source.input.region, batch: input.maxBatch });
+  }
+}
+```
+
+| Declaration | Reads as |
+|---|---|
+| `WaldeSchedule.every(15).minutes()`, `.every(2).hours()`, `.every(1).days()` | every 15 minutes, every 2 hours, every 1 day |
+| `WaldeSchedule.daily().at('08:00').inTimeZone('Europe/Rome')` | every day at 08:00 Europe/Rome |
+| `WaldeSchedule.weekly().on('monday', 'friday').at('09:00').inTimeZone('Europe/Rome')` | every monday, friday at 09:00 Europe/Rome |
+| `WaldeSchedule.monthly().onDay(1).at('00:00').inTimeZone('Europe/Rome')` | every month on day 1 at 00:00 Europe/Rome |
+| `WaldeSchedule.monthly().onLastDay().at('23:59').inTimeZone('UTC')` | every month on the last day at 23:59 UTC |
+| `WaldeSchedule.once('2026-12-31T23:00:00').inTimeZone('Europe/Rome')` | once at 2026-12-31T23:00:00 Europe/Rome |
+| `WaldeSchedule.cron('0 9 ? * MON-FRI *').inTimeZone('Europe/Rome')` | the expression, in Europe/Rome |
+
+A calendar schedule is a step until `inTimeZone` completes it, so the compiler refuses `WaldeSchedule.daily().at('08:00')` where a trigger is due. Every factory validates its argument when it runs and throws `WaldeValidationError` naming the value; a time zone is a name `Intl.DateTimeFormat` accepts, such as `Europe/Rome` or `UTC`. A trigger's id names its schedule on the platform, so it never changes for the same trigger, and two triggers of one task never share an id.
+
+### What a schedule means at run time
+
+An `every` schedule is an elapsed-time interval, not a calendar rule: it first runs when the deploy creates it and then once per interval counted from that moment, so `every(15).minutes()` never runs on a quarter hour, and `every(1).days()` is always 24 hours. A calendar schedule (`daily`, `weekly`, `monthly`, `cron`) and a `once` schedule name a wall-clock time in their zone, and each run starts within sixty seconds of it; `this.context.event.source.scheduledTime` carries the nominal instant.
+
+Daylight-saving time follows the zone: a wall time the clocks skip is not run that day, a wall time they repeat runs once, at its second occurrence, and a zone without daylight-saving time never shifts.
+
+### Ordering, retries and idempotency
+
+The runs of one schedule happen one at a time and in order, so a slow run delays the next tick instead of overlapping it, and the schedules of one task run in parallel only across triggers. A failing run is delivered five times and then set aside in the task's dead-letter queue for fourteen days; a tick Scheduler cannot deliver is retried for a day. Make the handler idempotent, and use `scheduledTime` to decide what to do with stale work.
+
+### Static inputs
+
+A schedule can carry a static input that every run delivers as the task's input, with `.withInput({...})`. The task then names its source type with the input (`ScheduleTriggerSource<PollInput>` above), so `this.context.event.source.input` is typed and narrowed with the source, and the handler's argument is the same value. `walde push` refuses a static input the task's `inputSchema` does not accept, and a `once` schedule less than five minutes ahead.
+
+### Local development
+
+Under `walde dev` a schedule never fires by itself. The server lists every trigger at startup and runs one only when asked, with `walde task run <task> --trigger <triggerId>`: it delivers a tick through the same runtime a deployed schedule uses, prints the outcome, and exits 0 when the task succeeded and 1 otherwise. See the CLI file of this skill for the command.
+
+## Event-driven tasks
+
+An event-driven task is a plain `WaldeTask` that runs when another task of the same site publishes an application event: a lead is created, an order is paid, a quote is accepted. It is how work is decoupled: the publisher never names its subscribers, and a subscriber is added without touching the publisher. `walde push` deploys one queue and one subscription per task with event triggers on the site's own bus; nothing is provisioned by hand.
+
+Define an event once, with the schema of its payload, in a contracts file that every publisher and subscriber imports. The publisher and every subscriber then share one type and one schema:
+
+```typescript
+// dev/cloud/src/contracts/lead-created.ts
+import { WaldeEvent } from '@walde.ai/sdk';
+import { z } from 'zod';
+
+export const LeadCreatedPayloadSchema = z.strictObject({ leadId: z.string().min(1) });
+export type LeadCreatedPayload = z.infer<typeof LeadCreatedPayloadSchema>;
+export const LeadCreated = WaldeEvent.define({ name: 'lead.created', payload: LeadCreatedPayloadSchema });
+```
+
+An event name is lowercase letters and digits in dot-separated groups, at most 64 characters (`lead.created`, `order.paid.v2`). The prefixes `notification.` and `walde.` belong to the platform and are refused.
+
+Scaffold a subscriber with `walde task create --kind task --trigger event --event lead.created`; `--trigger-id <id>` names the trigger (`on-lead-created` by default). The scaffold writes the definition file with an empty `z.strictObject({})` payload under a TODO, so define the payload there first; it refuses to overwrite a definition the workspace already holds, in which case import the existing constant and write the task by hand. The task takes its `inputSchema` and its input type from the definition, and names its source type with the payload so `this.context.event.source.input` is typed:
+
+```typescript
+// dev/cloud/src/tasks/sync-crm.ts
+import { EventTriggerSource, WaldeTask, WaldeTrigger } from '@walde.ai/sdk';
+import { LeadCreated, LeadCreatedPayloadSchema } from '../contracts/lead-created';
+import type { LeadCreatedPayload } from '../contracts/lead-created';
+
+export class SyncCrm extends WaldeTask<LeadCreatedPayload, void, EventTriggerSource<LeadCreatedPayload>> {
+  readonly inputSchema = LeadCreatedPayloadSchema;
+  readonly triggers = [WaldeTrigger.event('on-lead', LeadCreated)];
+
+  async handler(input: LeadCreatedPayload): Promise<void> {
+    const source = this.context.event.source;
+    await crm.upsert(source.input.leadId, { runId: this.context.event.id, publishedAt: source.publishedAt });
+  }
+}
+```
+
+Publish from any handler, an API's included, with one line. The payload is validated against the event's schema when the future is created — a bad payload throws `WaldeValidationError` naming the event — and validated again when each subscriber receives it:
+
+```typescript
+const published = await this.context.cloud.events().emit(LeadCreated, { leadId: input.email }).resolve();
+if (published.isErr()) {
+  throw new Error(published.error.message);
+}
+```
+
+The result says only that the bus accepted the event; it never says what a subscriber did.
+
+### What an event means at run time
+
+Delivery is at least once and in no particular order: make a handler idempotent with `this.context.event.id`, which is the publication's id and the same on every redelivery. `source.publisher` names what published the event and `source.publishedAt` when. A payload a subscriber's `inputSchema` refuses goes straight to that task's dead-letter queue. All the event triggers of one task run at most ten at a time together.
+
+An event's name is the identity of its schema. Inside a name the payload may grow with optional fields, because every subscriber deploys with the publisher; a change a subscriber deployed from an earlier push would refuse takes a new name, by convention with a version suffix (`lead.created.v2`), published beside the old one while subscribers move.
+
+A task may hold several triggers, each under its own id: a schedule and events, or several events. Name the source types with their inputs and narrow on `source.kind`:
+
+```typescript
+type SyncCrmSources = ScheduleTriggerSource<PollInput> | EventTriggerSource<LeadCreatedPayload>;
+
+export class SyncCrm extends WaldeTask<PollInput | LeadCreatedPayload, void, SyncCrmSources> {
+  readonly inputSchema = z.union([PollInputSchema, LeadCreatedPayloadSchema]);
+  readonly triggers = [
+    WaldeTrigger.schedule('poll', WaldeSchedule.every(15).minutes().withInput({ reason: 'timer' })),
+    WaldeTrigger.event('on-lead', LeadCreated),
+  ];
+
+  async handler(input: PollInput | LeadCreatedPayload): Promise<void> {
+    const source = this.context.event.source;
+    if (source.kind === 'schedule') {
+      await crm.resyncAll({ runId: this.context.event.id, for: source.scheduledTime });
+      return;
+    }
+    await crm.upsert(source.input.leadId, { runId: this.context.event.id });
+  }
+}
+```
+
+Two triggers of one task never subscribe to the same event name, and a trigger's id never changes its event.
+
+### Local development
+
+Under `walde dev` publishing delivers to the subscribed tasks in process, through the same runtime a deployed queue uses. The server lists each event trigger at startup and logs the relay:
+
+```text
+Local trigger: sync-crm/on-lead  event  lead.created  (emit: walde event emit lead.created --data '{…}')
+Local events: this.context.cloud.events().emit(...) and walde event emit deliver to the subscribed tasks of this process.
+[event] lead.created 94d1b0f2-1c1e-4a3a-9d0b-2f3f6c7c8e9a published by submit-lead
+[event] lead.created -> sync-crm/on-lead succeeded (8 ms)
+```
+
+`walde event emit <name> --data '<json>'` publishes from the terminal and prints one line per subscriber with its outcome. See the CLI file of this skill for the command.
 
 ## Schema-first contracts
 
@@ -66,7 +210,7 @@ To unit-test a task without deploying it, `@walde.ai/sdk/node` exports `createTa
 ```typescript
 // dev/ui/types/walde-cloud-api/index.d.ts — managed by the walde CLI
 import type {} from '@walde.ai/sdk';
-import type { MyApiInput, MyApiOutput } from '../../cloud/src/contracts/my-api';
+import type { MyApiInput, MyApiOutput } from '../../../cloud/src/contracts/my-api';
 
 declare module '@walde.ai/sdk' {
   interface WaldeApiRegistry {
@@ -87,7 +231,9 @@ if (result.isErr()) {
 
 The method name maps to the endpoint `/_walde/api/<kebab-name>`. The call is a GET when the registered input type is `undefined` and the method is called without arguments; any other input makes it a POST with the input as the raw JSON body. The response uses the standard envelope: success returns `{ payload, metadata: {} }` and the chain resolves to `ok(payload)`; an error status returns `{ payload: {}, metadata: { error } }` and the chain resolves to `err(message)`. Until an API is created, `walde.cloud().api()` returns an empty object with no methods.
 
-When a handler throws, the deployed endpoint answers `500` with `Internal error (error id <id>)` in `metadata.error` and the same id in `metadata.errorId`. The thrown message stays in the function's log under that id and never reaches the caller, so a library error carrying a connection string or an internal host is not exposed. Show the error id to the user or log it in the frontend, so a failure can be traced: `walde cloud error <errorId>` (see `cli.md`) or `admin.site({ id }).taskErrors().find({ errorId })` (see `admin.md`) returns the task, the message, and the stack for an id from the last 30 days. If the id is not found, send it to Walde support, who can search further back. Only `walde dev` returns the thrown message, for local debugging. To show a caller a refusal of its own, throw `WaldeForbiddenError` (a `403` with its message) or let `inputSchema` refuse the input (a `400`); never rely on a thrown message reaching the frontend.
+A call never mutates its input, so the method accepts the registered input deeply `readonly`: pass a `readonly T[]` (from a Vue store, say), or one nested inside an object, as it is, without copying or casting. The resolved output keeps the registered type.
+
+When a handler throws, the deployed endpoint answers `500` with `Internal error (error id <id>)` in `metadata.error` and the same id in `metadata.errorId`. The thrown message stays in the function's log under that id and never reaches the caller, so a library error carrying a connection string or an internal host is not exposed. Read the id from the call's `resolveDetailed()`, which answers the same failure as `resolve()` but as a `WaldeCloudApiError` with `message`, `errorId` (unset when the failure has none), `statusCode`, and the whole `metadata`; `resolve()` keeps answering the message string. Show the error id to the user or log it in the frontend, so a failure can be traced: `walde cloud error <errorId>` (see `cli.md`) or `admin.site({ id }).taskErrors().find({ errorId })` (see `admin.md`) returns the task, the message, and the stack for an id from the last 30 days. If the id is not found, send it to Walde support, who can search further back. Only `walde dev` returns the thrown message, for local debugging. To show a caller a refusal of its own, throw `WaldeForbiddenError` (a `403` with its message) or let `inputSchema` refuse the input (a `400`); never rely on a thrown message reaching the frontend.
 
 ## The notification relay
 
@@ -214,6 +360,8 @@ export function countLeads(cloud: WaldeCloud<[WaldeStoreGrant<typeof LeadsStore,
   return cloud.store(LeadsStore).scan().resolve();
 }
 ```
+
+A client typed with more grants, or with more capabilities on a resource, is assignable to a helper's narrower `WaldeCloud`, whatever the order of the grant list: a composition root typed `WaldeCloud<[typeof LeadsRead, typeof ArticlesWrite]>` passes straight to `latestLeads`, with no cast. A client missing a grant or capability the helper names does not compile.
 
 Each operation returns a future ending in `.resolve()` that yields a `Result` whose error side is a `WaldeError`. Inspect every `Result` and throw on an error outcome so the handler returns a failure envelope. Keys must be objects carrying the store's `partitionKey` as a non-empty string of at most 1,024 UTF-8 bytes; an invalid key throws `WaldeValidationError` when the future is created.
 
@@ -352,6 +500,178 @@ Removing a protected store takes two pushes. First, set `static readonly termina
 Under `walde dev`, the local server loads every store from `dev/cloud/src/stores`, validates it with the same rules `walde push` enforces, logs one line per store (`Local store: leads (dev/cloud/.walde/stores/leads)`), and stores each document as a JSON file under `dev/cloud/.walde/stores/<store-name>/` (named `<partition>+<sort>.json` on a store with a sort key). Queries, indexes, conditions, and transactions behave as deployed, and an index is ready at once. Local data survives restarts and stays off AWS.
 
 Never commit `dev/cloud/.walde/`. Workspaces created by `walde init` already include `.walde/` in `.gitignore`, and `walde dev` prints a warning if a repository's `.gitignore` does not ignore it. To reset a store locally, delete its folder under `dev/cloud/.walde/stores/`.
+
+## File stores
+
+A file store keeps the files your handlers generate or receive as data, such as contracts and PDFs, generated reports, and exports, and the files your visitors upload, such as avatars and attachments. Scaffold one with `walde files create --name Contracts`, or `walde files create --name Avatars --public --accept image/png --accept image/jpeg` for a public store; the command writes one file per store under `dev/cloud/src/files/`, named by the file (one to sixty lowercase letters, digits, or dashes). The file exports exactly one class by name, named the PascalCase form of the file stem with no suffix, never as a default export. An empty subclass is a valid private store that accepts any content type up to 10 MiB and is protected against removal:
+
+```typescript
+// dev/cloud/src/files/contracts.ts
+import { WaldeFiles } from '@walde.ai/sdk';
+
+export class Contracts extends WaldeFiles {}
+
+// dev/cloud/src/files/reports.ts
+export class Reports extends WaldeFiles {
+  static readonly accept = ['application/pdf'];        // default WaldeFiles.ANY_CONTENT_TYPE
+  static readonly maxSizeBytes = 50 * 1024 * 1024;      // default 10 MiB, at most WaldeFiles.MAX_SIZE_BYTES (5 GiB)
+}
+```
+
+| Setting | Default | Rule |
+|---|---|---|
+| `access` | `WaldeFiles.PRIVATE` | A private file is reachable only through a download target a handler mints. `WaldeFiles.PUBLIC` serves every file at `/_walde/files/<store>/<path>` on the site's origin. Fixed once deployed: a push that changes it is refused with `files/access-change`, so declare a new store instead. |
+| `accept` | `WaldeFiles.ANY_CONTENT_TYPE` (private stores only) | At most 50 entries, each a lowercase `type/subtype` or `type/*`; a public store declares it, with exact members of the closed list below. A content type matches when, lowercased and cut at `;`, it equals an entry or shares the type of a `type/*` entry. |
+| `maxSizeBytes` | `WaldeFiles.DEFAULT_MAX_SIZE_BYTES` | An integer from 1 to `WaldeFiles.MAX_SIZE_BYTES`. |
+| `terminationProtection` | `WaldeFiles.TERMINATION_PROTECTION_ENABLED` | While on, a push that stops declaring the store and a site deletion are refused. |
+
+A file store is not an asset. An asset is media that belongs to CMS content or the UI, uploaded through the hub or pushed for automation, and served publicly under `/_walde/assets/`. A file store holds files your backend and your visitors produce, private by default, and only a handler decides who may write or read one.
+
+### Public file stores
+
+A public store serves its files from the site's own origin, where a browser runs script, so it is safe by default:
+
+```typescript
+// dev/cloud/src/files/avatars.ts
+export class Avatars extends WaldeFiles {
+  static readonly access = WaldeFiles.PUBLIC;
+  static readonly accept = ['image/png', 'image/jpeg', 'image/webp'];
+  static readonly maxSizeBytes = 2 * 1024 * 1024;
+}
+```
+
+- Every `accept` entry is an exact member of `WaldeFiles.PUBLIC_SAFE_CONTENT_TYPES`: the raster images (`image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/avif`, `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/heic`, `image/heif`, `image/tiff`), video (`video/mp4`, `video/webm`, `video/ogg`, `video/quicktime`), audio (`audio/mpeg`, `audio/mp4`, `audio/ogg`, `audio/wav`, `audio/webm`, `audio/aac`, `audio/flac`), fonts (`font/woff`, `font/woff2`, `font/ttf`, `font/otf`), and five documents (`application/pdf`, `text/plain`, `text/csv`, `application/json`, `application/zip`). A pattern, `*/*`, or any other type fails the push, so `image/svg+xml`, `text/html`, and XML are never public.
+- A document is served as a download; images, video, audio, and fonts render inline. Every answer carries `X-Content-Type-Options: nosniff`. To show a document inside the page, fetch it and render it from an object URL.
+- A public file is cached at the edge for five minutes. Replacing a file at the same path shows within five minutes; when a change must show at once, write a new path and point the page at it.
+- In the page, `walde.files('avatars').url('users/ada.png')` answers the file's address on the current site, naming the store by its file name; the page never imports the class. It does not compile on a private store. See the frontend file of this skill.
+
+### Using a file store in a handler
+
+Grant the store in `readonly permissions`: `.read()` covers `get`, `read`, `list`, and `downloadTarget`; `.write()` covers `put`, `delete`, and `uploadTarget`. An ungranted operation fails to compile, and at run time resolves to `WaldeFilesAccessError` before any request leaves the handler, in the deployed Lambda and under `walde dev`.
+
+```typescript
+// dev/cloud/src/tasks/save-contract.ts
+import { WaldeApi } from '@walde.ai/sdk';
+import { Contracts } from '../files/contracts';
+import { SaveContractInputSchema } from '../contracts/save-contract';
+import type { SaveContractInput } from '../contracts/save-contract';
+
+export class SaveContract extends WaldeApi<SaveContractInput, { path: string }> {
+  readonly inputSchema = SaveContractInputSchema;
+  readonly permissions = [Contracts.grant().write()];
+
+  async handler(input: SaveContractInput) {
+    const pdf = await renderContract(input);           // your code: returns a Uint8Array
+    const saved = await this.cloud()
+      .files(Contracts)
+      .put(`${input.companyId}/${input.id}.pdf`, { body: pdf, contentType: 'application/pdf' })
+      .resolve();
+    if (saved.isErr()) {
+      throw saved.error;
+    }
+    return { path: saved.value.path };
+  }
+}
+```
+
+| Operation | Grant | Answers |
+|---|---|---|
+| `put(path, { body, contentType })` | `write` | The stored `WaldeFile`: `path`, `size`, `contentType`, `modifiedAt`. Replaces a file at the same path. `body` is a `Uint8Array` or a string, written as UTF-8; `contentType` is required and kept verbatim. |
+| `get(path)` | `read` | An `Option` of the `WaldeFile`. |
+| `read(path, { maxBytes })` | `read` | An `Option` of `{ contentType, size, body }`, `body` a `Uint8Array`. A file over `maxBytes` resolves to `too-large` before any byte loads. |
+| `list(prefix)` | `read` | One page `{ items, nextCursor }` in key order, items carrying `path`, `size`, and `modifiedAt`; chain `.limit(n)` (1 to 1,000, default 1,000) and `.cursor(c)`. `nextCursor` is `''` on the last page. |
+| `downloadTarget(path)` | `read` | `{ path, url, expiresAt }`, valid for five minutes. |
+| `delete(path)` | `write` | Succeeds when the file is already gone. |
+| `uploadTarget(path, { contentType })` | `write` | `{ path, method, url, fields, expiresAt }`, valid for ten minutes, for a browser upload (below). |
+
+A path is one to ten segments joined by `/`; a segment starts with a letter or a digit and continues with letters, digits, `.`, `_`, or `-`, up to 128 characters, and the whole path is at most 512 bytes. A path that breaks the rule throws `WaldeValidationError` when the operation is created. When a visitor influences a path, build it from data you trust or validate it first.
+
+| Error | When |
+|---|---|
+| `WaldeFilesError`, reason `content-type-refused` | `put` or `uploadTarget` with a content type `accept` does not match |
+| `WaldeFilesError`, reason `too-large` | `put` over `maxSizeBytes`, or `read` over `maxBytes` |
+| `WaldeFilesError`, reason `file-not-found` | `downloadTarget` of a path with no file |
+| `WaldeFilesAccessError` | An operation no grant covers |
+| `WaldeFilesEngineError` | The storage or the signing failed |
+
+Two writes to one path keep the last one whole; a read, a delete, and a listing see a completed write at once. When a file must never be overwritten, generate a fresh path.
+
+### Download targets
+
+A download target hands a private file to a visitor: the handler returns it as its output, and the page opens the `url` while it is valid. It lasts five minutes. Treat the `url` as opaque: it names one file. Walde signs it; you never handle a credential or a lifetime.
+
+```typescript
+// dev/cloud/src/tasks/download-contract.ts
+import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
+import type { WaldeDownloadTarget } from '@walde.ai/sdk';
+import { Contracts } from '../files/contracts';
+import { DownloadContractInputSchema } from '../contracts/download-contract';
+import type { DownloadContractInput } from '../contracts/download-contract';
+
+export class DownloadContract extends WaldeApi<DownloadContractInput, WaldeDownloadTarget> {
+  readonly inputSchema = DownloadContractInputSchema;
+  readonly auth = WaldeAuth.groups('admins');
+  readonly permissions = [Contracts.grant().read()];
+
+  async handler(input: DownloadContractInput) {
+    const download = await this.cloud()
+      .files(Contracts)
+      .downloadTarget(`${input.companyId}/${input.id}.pdf`)
+      .resolve();
+    if (download.isErr()) {
+      throw download.error;                            // WaldeFilesError, reason file-not-found
+    }
+    return download.value;
+  }
+}
+
+// dev/ui/src/views/ContractPage.vue, script setup
+const result = await walde.cloud().api().downloadContract({ companyId: 'acme', id: '42' }).resolve();
+if (result.isOk()) {
+  window.open(result.value.url);
+}
+```
+
+A file too large to read inside a handler is handed over the same way.
+
+### Upload targets
+
+A visitor's file never passes through a handler's input. The handler mints an upload target for one path and one content type, and the page uploads the file straight to the storage, which refuses a file of another type or over the store's `maxSizeBytes`. The handler decides who writes what: build the path from data you trust, here the signed-in user's id, never from a path the visitor sends.
+
+```typescript
+// dev/cloud/src/tasks/avatar-upload.ts
+import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
+import type { WaldeUploadTarget } from '@walde.ai/sdk';
+import { Members } from '../user-pools/members';
+import { Avatars } from '../files/avatars';
+import { AvatarUploadInputSchema } from '../contracts/avatar-upload';
+import type { AvatarUploadInput } from '../contracts/avatar-upload';
+
+export class AvatarUpload extends WaldeApi<AvatarUploadInput, { target: WaldeUploadTarget }> {
+  readonly inputSchema = AvatarUploadInputSchema;     // z.strictObject({ contentType: z.string().min(1) })
+  readonly auth = WaldeAuth.pool(Members);
+  readonly permissions = [Avatars.grant().write()];
+
+  async handler(input: AvatarUploadInput) {
+    const target = await this.cloud()
+      .files(Avatars)
+      .uploadTarget(`users/${this.user().id}.png`, { contentType: input.contentType })
+      .resolve();
+    if (target.isErr()) {
+      throw target.error;                              // WaldeFilesError, reason content-type-refused
+    }
+    return { target: target.value };
+  }
+}
+```
+
+The target lasts ten minutes and works for its one path until then, for whoever holds it: when a visitor must not overwrite a file, mint targets for fresh paths. Treat `url` and `fields` as opaque, and upload with `walde.files().upload(target, file)` in the page (see the frontend file of this skill). An upload to a private store is read back through `downloadTarget`.
+
+### Termination protection and local development
+
+Removing or renaming a file store file deletes its files on the next push. While termination protection is on, that push fails and names the store: first set `static readonly terminationProtection = WaldeFiles.TERMINATION_PROTECTION_DISABLED` and push, then remove the file and push again. A site deletion is refused the same way while a protected file store exists. `walde push` prints the file stores the deploy created, updated, or deleted (`1 file store created`).
+
+Under `walde dev`, each file store keeps its files under `dev/cloud/.walde/files/<store>/<path>`, logs one line per store (`Local file store: contracts (dev/cloud/.walde/files/contracts)`), enforces `accept` and `maxSizeBytes` as deployed, and answers download targets, upload targets, and a public store's addresses at the dev server's own origin, so a page uploads and shows files locally exactly as deployed. After a push, the `walde files` commands list, seed, inspect, and remove a site's files (see the CLI file of this skill). Local files never reach AWS and stay off git with the rest of `dev/cloud/.walde/`.
 
 ## Ledgers and charts of accounts
 
@@ -593,6 +913,17 @@ export class Auth extends WaldeAuthPreset {
 Or hand a pool you declared under `user-pools/` over with `static readonly pool = MembersUserPool;`, which then carries every setting: the push refuses `pool` beside any other member, and any member the preset does not accept. `Auth.userPool()` is the preset's pool class, typed with your groups and attributes, for grants and `WaldeAuth.pool(...)` in your own APIs. A pool file named like the preset's pool (`user-pools/users.ts` beside the default preset) is refused, naming both files.
 
 Google sign-in also works on a pool you declare yourself: set `selfSignUp` to `WaldeUserPool.SELF_SIGN_UP_ENABLED` (required with a provider) and `static readonly identityProviders = [WaldeIdentityProvider.google({ clientIdVariable, clientSecretSecret })]`. The push reports the provider's variable and secret among the required environment entries while they have no value.
+
+#### Branding the Google sign-in screen
+
+Whenever you set up a user pool with Google sign-in, tell the user that Google's account chooser names the sign-in address by default, a long `…auth.<region>.amazoncognito.com` host, instead of their app. Suggest they brand it, and explain briefly how:
+
+1. In the Google Cloud project that owns the OAuth client, open **Google Auth Platform › Branding** (the OAuth consent screen).
+2. Set the **App name** to the name users know, upload a logo, and fill in the support email, the home page, the privacy policy and terms links, and the developer contact.
+3. Under **Authorized domains**, add the site's own domain and `amazoncognito.com`.
+4. Submit the app for **brand verification**.
+
+Make clear that the name and logo appear only after Google verifies the brand. Until then the account chooser keeps showing the sign-in address. Verification is a review by Google that takes a few business days, and it requires the user to prove they own the authorized domains in Google Search Console. The sign-in address is on `amazoncognito.com`, a domain no customer can prove they own, so Google may decline the verification or keep showing that address. Say so plainly rather than promising the app name. A sign-in address on the site's own domain is not available yet.
 
 ### User administration
 

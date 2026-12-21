@@ -1,6 +1,6 @@
 # Building on Walde
 
-Walde keeps content separated from the frontend: a headless CMS stores the content, static site hosting serves the frontend you write, and the Walde SDK queries the CMS from your code. You work in a local workspace, drive it with the `walde` CLI, and deploy it to a live site with a single command. The platform's scope reaches past the static site — a project can carry a full backend with a database, user authentication, external integrations, running containers and crons, events, and AI agents — and `backend.md` states exactly which parts you build in the workspace and which the Walde team delivers.
+Walde keeps content separated from the frontend: a headless CMS stores the content, static site hosting serves the frontend you write, and the Walde SDK queries the CMS from your code. You work in a local workspace, drive it with the `walde` CLI, and deploy it to a live site with a single command. The platform's scope reaches past the static site — a project can carry a full backend with a database, user authentication, external integrations, scheduled tasks, running containers, events, and AI agents — and `backend.md` states exactly which parts you build in the workspace and which the Walde team delivers.
 
 ## Prerequisites
 
