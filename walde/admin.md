@@ -135,7 +135,7 @@ const pushed = await admin.site({ id: siteId }).cloud().tasks().directories({
 }).push().resolve();
 ```
 
-`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It waits until the platform has applied the deploy, usually 10 to 30 seconds, and errs with `WaldeCloudDeployError` when the deploy is refused or fails (its `outcome`, `reason`, and `deployId` say which and why). The result carries `deployId`, `deployState` (`completed`, or `unconfirmed` on a platform version that cannot report the outcome), `changes` (the counts of tasks, stores, and user pools the deploy changed), `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), and `authSummary`. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
+`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It waits until the platform has applied the deploy, usually 10 to 30 seconds, and errs with `WaldeCloudDeployError` when the deploy is refused or fails (its `outcome`, `reason`, and `deployId` say which and why). The result carries `deployId`, `deployState` (`completed`, or `unconfirmed` on a platform version that cannot report the outcome), `changes` (the counts of tasks, stores, and user pools the deploy changed), `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), `unconfiguredRequiredEntries` (the same entries, each with `kind` and `usedBy`, the tasks that need it), and `authSummary`. `unconfiguredRequiredEntriesOf(environment)` answers the same list from a `site({ id }).environment().get()` read. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
 
 A site's deploys can be read later, as `walde cloud deploy list` and `status` do:
 
@@ -151,7 +151,7 @@ const one = (await admin.site({ id: siteId }).deploy({ deployId: deploys[0].depl
 
 ## Deploy history
 
-Every deployment of a project stage is recorded: a push to the stage's branch, the project's first deploy, and a restore. These chains read that history and deploy any recorded commit to any stage, as `walde deploy` does:
+Every deployment of a project stage is recorded: a push to `main`, which resets every stage branch to it, the project's first deploy, and a restore. These chains read that history and deploy any recorded commit to any stage, as `walde deploy` does:
 
 ```typescript
 const project = admin.project({ id: projectId });
@@ -170,7 +170,7 @@ const live = (await project.stage({ name: 'prod' }).deployment().status().resolv
 
 `changes().list({ limit, before })` answers `stages`, `changes` newest first, `total`, and `nextBefore` (pass it as `before` for the next page, `null` on the last). A change carries `changeId`, `title`, `message`, `author`, `createdAt`, and `deployments`, keyed by stage and absent for a stage the change never went to: `{ state: 'completed', deploymentId, deployedAt, live }`, where `live` marks what the stage shows now, `{ state: 'failed', deploymentId, requestedAt, reason, message }`, or `{ state: 'in-progress', deploymentId, requestedAt }`. `change({ changeId })` takes 4 to 40 hexadecimal characters of the commit id.
 
-`stage({ name }).deploy({ changeId })` builds and deploys that commit to the stage's site; the stage's branch does not move, so the next push to it deploys the branch head again. `resolve()` waits for the outcome, reading it every five seconds, and answers the completed deployment; `start()` answers as soon as the platform accepts it, in the state `in-progress`. Both err with `WaldeDeployError`, whose `outcome` is `refused` (the platform's message, such as `deploy/busy` while the stage has a deployment in progress), `failed` (with `deploymentId` and `reason`), or `unknown` (the deployment could not be read three times in a row). Starting a deployment needs a root user or an agent's run token; `member` users are refused.
+`stage({ name }).deploy({ changeId })` builds and deploys that commit to the stage's site; the stage's branch does not move, so the next push to `main` resets the branch and deploys it again. `resolve()` waits for the outcome, reading it every five seconds, and answers the completed deployment; `start()` answers as soon as the platform accepts it, in the state `in-progress`. Both err with `WaldeDeployError`, whose `outcome` is `refused` (the platform's message, such as `deploy/busy` while the stage has a deployment in progress), `failed` (with `deploymentId` and `reason`), or `unknown` (the deployment could not be read three times in a row). Starting a deployment needs a root user or an agent's run token; `member` users are refused.
 
 `stage({ name }).deployment()` reads what the stage shows now (an error starting `deploy/nothing-live` when nothing completed there yet), `deployment({ deploymentId })` one deployment, and `deployments().list({ limit, before })` the stage's deployments newest first. A deployment carries `deploymentId`, `stageName`, `siteId`, `changeId`, `title`, `trigger` (`push`, `initial`, or `restore`), `state`, and `requestedAt`; a finished one adds `finishedAt`, `ui` (`published`, `not-published`, or `unknown`), and `cloudDeployId` (`null` when it pushed no cloud code, else readable through `site({ id }).deploy({ deployId }).status()`), and a failed one `reason` and `message`. A deployment still in progress 75 minutes after its request reads as failed with the reason `no-outcome`. `limit` takes 1 to 50. `project({ id }).stage` keeps its `add`, `update`, and `remove` members for editing stages.
 
@@ -261,6 +261,31 @@ Saved values reach every Cloud API Lambda of the site on their own; `ready` wait
 ## Usage
 
 `admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, the plan's allowances, and `planName`, the live plan's name or `""` without one), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
+
+## GitHub
+
+`admin.github()` and `admin.project({ id }).github()` drive the GitHub integration, as `walde github` and the hub's Settings › GitHub page do. A refusal resolves to `WaldeGithubError` whose `reason` names it (`already-connected`, `branch-exists`, `repository-exists`, `no-access`, `authorization-required`, ...). Scope tokens are always refused.
+
+```typescript
+const github = admin.github();
+const { url } = (await github.installUrl({ returnTo: 'cli' }).resolve()).unwrap();   // send the user here once
+const [installation] = (await github.installations().list().resolve()).unwrap();
+const repos = (await github.installation({ installationId: installation.installationId })
+  .repositories().list({ query: 'site' }).resolve()).unwrap();             // at most 100
+
+const project = admin.project({ id: projectId }).github();
+const connection = (await project.connect({
+  installationId: installation.installationId,
+  repository: { create: { name: 'bonanno-site', private: true } },        // or { existing: 'acme/site' }
+  branch: 'walde',
+}).resolve()).unwrap();                                                    // state 'syncing'
+(await project.get().resolve()).unwrap();      // state, repository, branch, lastSync, conflict; null when not connected
+await project.sync().resolve();                // sync now
+await project.replaceBranch().resolve();       // the GitHub branch becomes main
+await project.disconnect().resolve();          // nothing is deleted on GitHub
+```
+
+Creating a repository on a personal account needs the user's authorization: `github.authorizeUrl({ returnTo })`, then `github.authorization().get()` answers `{ login, expiresAt }` or `null`.
 
 ## Billing
 

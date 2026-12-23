@@ -99,9 +99,9 @@ $ walde cloud push
   Read this deploy again with: walde cloud deploy status 4ewrx3mq8jyzfllaexuaw-deploy-1797374461832
 ```
 
-The refusal reasons are a protected store or user pool removed (`store/protected-removal`, `user-pool/protected-removal`; turn protection off, push, then remove the file and push again), a changed partition key, a changed or newly required user pool attribute, a name that collides with a resource the platform did not create, and `deploy/busy`: deploys of one site run one at a time, and a push made while another deploy runs waits for it, but one still running after two minutes refuses the push; push again. A deploy that fails, or reports no outcome within ten minutes, also exits 1. On a platform version that cannot report the outcome, the push succeeds with a warning that it cannot confirm the cloud code was applied; check the site if it does not change.
+The refusal reasons are a protected store or user pool removed (`store/protected-removal`, `user-pool/protected-removal`; turn protection off, push, then remove the file and push again), a changed partition key, a changed or newly required user pool attribute, a name that collides with a resource the platform did not create, and `deploy/busy`: deploys of one site run one at a time, and a push made while another deploy runs waits for it, but one still running after two minutes refuses the push; push again. A deploy that fails, or reports no outcome within twenty minutes, also exits 1. One that fails with `deploy/out-of-time` took longer than the platform allows; what it applied stays in place, so push again and it continues from there. On a platform version that cannot report the outcome, the push succeeds with a warning that it cannot confirm the cloud code was applied; check the site if it does not change.
 
-`walde cloud deploy list [--limit <n>] [--site-id <siteId>] [--target <stageName>]` prints a site's latest cloud code deploys, newest first (10 by default, 50 at most): each deploy's id, its state (`Completed`, `Refused`, `Failed`, `In progress`, or `No outcome recorded` for one still pending fifteen minutes after its request) with the request time in UTC and the duration, and one line with what it changed or why it stopped. `walde cloud deploy status [<deploy-id>] [--site-id <siteId>] [--target <stageName>]` prints one deploy, the latest without an id:
+`walde cloud deploy list [--limit <n>] [--site-id <siteId>] [--target <stageName>]` prints a site's latest cloud code deploys, newest first (10 by default, 50 at most): each deploy's id, its state (`Completed`, `Refused`, `Failed`, `In progress`, or `No outcome recorded` for one still pending twenty-five minutes after its request) with the request time in UTC and the duration, and one line with what it changed or why it stopped. `walde cloud deploy status [<deploy-id>] [--site-id <siteId>] [--target <stageName>]` prints one deploy, the latest without an id:
 
 ```text
 $ walde cloud deploy status
@@ -143,7 +143,7 @@ A task the platform refused to run shows `Outcome:  Task misconfigured` and a `R
 
 ### Deploy history
 
-Every push to a stage branch, every project's first deploy, and every restore is a deployment of one commit to one stage, and the platform records each one. `walde deploy` reads that history and deploys any recorded commit to any stage. Each command takes the project from `--project <projectId>`, else from the `walde.json` workspace, and `--target <stage>` must name one of the project's stages. Times print in the machine's local time.
+A project's `main` branch is the trunk: every push to `main` resets every stage branch to it, and each stage deploys it. Every such push, every project's first deploy, and every restore is a deployment of one commit to one stage, and the platform records each one. `walde deploy` reads that history and deploys any recorded commit to any stage. Each command takes the project from `--project <projectId>`, else from the `walde.json` workspace, and `--target <stage>` must name one of the project's stages. Times print in the machine's local time.
 
 `walde deploy list [--project <projectId>] [--limit <n>] [--before <commit>] [--json]` lists the project's commits, newest first (20 by default, 50 at most), with one column per stage:
 
@@ -160,16 +160,16 @@ e12a8c4   Newsletter task: store sub…  15 Dec 18:10     15 Dec 18:20 ✗
 3 of 14 commits. Older: walde deploy list --before 77d1f05
 ```
 
-A cell holds when the deployment finished, or for a failed one when it was requested followed by `✗`; `in progress` while one runs; `—` when the commit never went to that stage. `*` marks what the stage shows now. The last line is left out on the last page. A project with no recorded commit prints `No changes recorded yet. The next push to a stage branch records them.` `--json` prints the payload as the API answers it. With `--target <stage>` it lists that stage's deployments instead (columns `COMMIT`, `MESSAGE`, `STATE`, `REQUESTED`, `DURATION`, `TRIGGER`, where the trigger is `push`, `initial`, or `restore`), and `--before` takes the deployment id the last line prints.
+A cell holds when the deployment finished, or for a failed one when it was requested followed by `✗`; `in progress` while one runs; `—` when the commit never went to that stage. `*` marks what the stage shows now. The last line is left out on the last page. A project with no recorded commit prints `No changes recorded yet. The next push to main records them.` `--json` prints the payload as the API answers it. With `--target <stage>` it lists that stage's deployments instead (columns `COMMIT`, `MESSAGE`, `STATE`, `REQUESTED`, `DURATION`, `TRIGGER`, where the trigger is `push`, `initial`, or `restore`), and `--before` takes the deployment id the last line prints.
 
-`walde deploy restore <commit> --target <stage> [--project <projectId>] [--yes]` builds and deploys one recorded commit, given as 4 to 40 of its hexadecimal characters, to the stage's site. The stage's branch does not move: the next push to it deploys the branch head again. Store data and environment values are not touched. The command shows what changes, asks for the stage name, and waits for the outcome:
+`walde deploy restore <commit> --target <stage> [--project <projectId>] [--yes]` builds and deploys one recorded commit, given as 4 to 40 of its hexadecimal characters, to the stage's site. The stage's branch does not move: the next push to `main` resets the branch and deploys it again. Store data and environment values are not touched. The command shows what changes, asks for the stage name, and waits for the outcome:
 
 ```text
 $ walde deploy restore c0d4e77 --target prod
 prod serves   77d1f05 Update brand colours
 It will serve c0d4e77 Blog index paginates by 12
 1 commit leaves prod. Store data and environment values stay as they are.
-Branch prod does not move: the next push to prod deploys it again.
+Branch prod does not move: the next push to main resets it and deploys it again.
 Type the environment name to confirm: prod
 Deploying c0d4e77 to prod… completed in 1 min 4 s
 ```
@@ -186,7 +186,17 @@ UI           published
 Cloud code   4 tasks deployed
 ```
 
-A failed deployment prints `Failed` and `Reason`, a running one `In progress  since <time> · <trigger>`, and a stage with nothing deployed `Nothing recorded yet`. `Cloud code` is what the deployment's cloud code deploy changed (`none` when it pushed no cloud code); `walde cloud deploy status <deploy-id>` shows its detail. The command exits 0 for any recorded state and 1 on an error.
+When the stage serves cloud code whose required environment entries have no value on this stage, a `Config` warning lists them, each with its kind and the tasks that need it, and how to set them. Those tasks answer `Task misconfigured` until the values are set; the deployment itself completed:
+
+```text
+Cloud code   62 tasks deployed
+Config       2 required entries have no value; the tasks that need them answer "Task misconfigured" until they are set:
+               ECB_DATA_API_URL  variable  get-rates
+               EODHD_API_TOKEN   secret    get-plan, get-rates
+             Set each with: walde env set <name> --site-id <siteId>
+```
+
+`walde push`, `walde cloud push`, and `walde deploy restore` print the same warning after a deploy. A failed deployment prints `Failed` and `Reason`, a running one `In progress  since <time> · <trigger>`, and a stage with nothing deployed `Nothing recorded yet`. `Cloud code` is what the deployment's cloud code deploy changed (`none` when it pushed no cloud code); `walde cloud deploy status <deploy-id>` shows its detail. The command exits 0 for any recorded state and 1 on an error.
 
 ## Cloud code scaffolding
 
@@ -452,9 +462,9 @@ Every `walde user` subcommand targets one pool through `--pool <name>` (default:
 
 ## Environment variables and secrets
 
-`walde env list [--site-id <siteId>] [--target <stageName>]` prints the variables and secrets declared by the site's tasks, their values (masked for secrets), which tasks use each entry, the environment's byte size against the 4 KB limit, and the propagation state.
+`walde env list [--site-id <siteId>] [--target <stageName>]` prints the variables and secrets declared by the site's tasks, their values (masked for secrets), which tasks use each entry, the environment's byte size against the 4 KB limit, and the propagation state. `Applying changes…` needs nothing from you: the saved values are on their way to the deployed tasks, also while a cloud code deploy runs, which applies them before it ends. `Changes not applied` means the deployed tasks still run with older values; it prints the reason and `walde env propagate` applies them.
 
-`walde env set <NAME> [VALUE] [--from-stdin] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` sets or replaces the value of a declared entry. A secret refuses a positional `VALUE`, so it never enters shell history: it opens a hidden prompt, or reads standard input with `--from-stdin`. `--wait` polls until the change reaches the deployed tasks or fails.
+`walde env set <NAME> [VALUE] [--from-stdin] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` sets or replaces the value of a declared entry. An entry is declared by the first deploy of a task that reads it, so before that push the command refuses its name; when a push adds a required entry, `walde push` lists it before it deploys, and you can set it as soon as the deploy has declared it, while the deploy runs or after it. A secret refuses a positional `VALUE`, so it never enters shell history: it opens a hidden prompt, or reads standard input with `--from-stdin`. `--wait` polls until the change reaches the deployed tasks or fails.
 
 `walde env delete <NAME> [--confirm] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` clears the configured value and keeps the declaration, asking for confirmation unless `--confirm` is passed.
 
@@ -528,6 +538,25 @@ A brief is the living specification of a change to a project. It moves through t
 ## Reading a deployed site
 
 `walde frontend content --url <siteUrl> (--id <id> | --name <name> | --key <key>) [--locale <code>]` fetches one rendered content item from a site's public content endpoint (locale default `en-us`). `walde frontend manifest list --url <siteUrl>` prints the site's public content manifest. Both show what a deployed site serves, without credentials.
+
+## GitHub
+
+`walde github` keeps a project's `main` in sync with a branch of a GitHub repository, through the Walde GitHub App. Commits on either side reach the other within minutes; a commit on the GitHub branch deploys like any push to `main`. Only people who can manage the project's settings can use it (agent scope tokens cannot). Every command takes `--project <projectId>` (default: the `walde.json` workspace), prints `Error: <message>` and exits 1 on a failure.
+
+`walde github connect [--create <name> | --repo <owner/name>] [--branch <name>] [--public] [--account <login>]` installs the App when needed (it prints the install URL and waits), then creates a private repository (`--public` for a public one) or connects an existing one, on a new branch (default `walde`), and runs the first sync. Without `--create` or `--repo` it asks; without a terminal one of them is required. With several installations, `--account` picks one. Creating a repository on a personal account also asks once for the user's GitHub authorization.
+
+```text
+$ walde github connect --create bonanno-site
+Creating acme/bonanno-site… done
+Syncing main → walde… done
+Connected  https://github.com/acme/bonanno-site
+```
+
+`walde github status [--json]` prints the repository, the branch and the state (`synced`, `syncing`, or `needs attention`) with the next step: the pull request to resolve on a conflict, the App's settings to reconnect after lost access, or `walde github sync` to retry after failures. `--json` prints the connection, `null` when not connected.
+
+`walde github sync` syncs now. `walde github replace [--confirm]` makes the GitHub branch equal to `main`, losing changes made only on GitHub; it asks for the branch name unless `--confirm`. `walde github disconnect [--confirm]` stops syncing; nothing is deleted on GitHub.
+
+A conflict never blocks either side: Walde pushes its changes to `<branch>-sync` and opens a pull request into the branch; merge it on GitHub and syncing resumes on its own.
 
 ## Billing
 

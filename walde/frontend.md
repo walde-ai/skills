@@ -127,10 +127,16 @@ await session.password({ current: 'OldPassword1!', next: 'NewPassword1!' }).chan
 const setup = (await session.mfa().setup().resolve()).unwrap(); // { secret, uri }
 await session.mfa().code('123456').enable().resolve();
 await session.mfa().disable().resolve();
-await session.signOut().resolve(); // Revokes this browser's session only
+await session.signOut().resolve(); // Ends this browser's session only, and clears it without a connection too
 ```
 
 Every terminal chain resolves to `Result<T, WaldeError>`. Authentication failures arrive as `WaldeAuthFlowError` carrying a `reason` literal (`invalid-credentials`, `user-not-confirmed`, `password-reset-required`, `code-mismatch`, `code-expired`, `user-exists`, `invalid-password`, `sign-up-disabled`, `challenge-expired`, `session-expired`, `not-signed-in`, `mfa-not-enabled`, `too-many-requests`, `code-delivery-failed`, `invalid-parameter`, and for Google sign-in `oauth-state-mismatch`, `oauth-denied`, `oauth-exchange-failed`) and a safe English `message` ready to display.
+
+### Without a connection
+
+A request that gets no answer resolves to a `WaldeNetworkError`, exported by `@walde.ai/sdk` and `@walde.ai/sdk/browser`. Its `cause` is the error of `fetch`, and `details.statusCode` is set only when a server did answer, with a failing status. Tell it apart from "signed out": `session.resolve()` answers `Ok` with an empty option when nobody is signed in, and `Err` when the SDK could not find out, so do not send the user to the sign-in page on a `WaldeNetworkError`.
+
+`session.signOut()` removes the session from the device and fires `onChange` before it makes any request. Treat a `WaldeNetworkError` from it as signed out on this device: only the revocation at the identity provider did not happen. A default-pool session that SDK 0.9.1 or earlier stored is the exception: `walde.auth()` can find it only with a connection, so an offline sign-out leaves it in place until the app has read the session online once with a newer SDK. `walde.auth('<pool>')` finds it at any time.
 
 ### Google sign-in
 
@@ -169,9 +175,20 @@ Under `walde dev`, the local server speaks the same SRP protocol at `/_walde/aut
 
 When calling Cloud APIs through `walde.cloud().api().<name>(...)`, the SDK reads the `apis` member of `/_walde/manifests/user-pools.json`, refreshes an active session token within five minutes of expiry, and sends `Authorization: Bearer <token>` automatically on the `GET` (no input) or `POST` (with input) request the call already uses. Public endpoints receive no token, multi-pool endpoints pick the first accepted pool with an active session in declaration order, and UI code writes no token-handling or header boilerplate.
 
+The SDK does not send a call when it cannot tell which token the call needs: the manifest does not answer, or the session of an accepted pool needs a refresh that fails. The call resolves to an error instead of reaching the API anonymously. While the manifest does not answer, this includes calls to public endpoints. `resolveDetailed()` tells these failures apart: `cause` holds the `WaldeError` behind a call that was not sent or got no answer, and `statusCode` the status of an answer.
+
+```typescript
+import { WaldeNetworkError } from '@walde.ai/sdk/browser';
+
+const result = await walde.cloud().api().getProfile().resolveDetailed();
+if (result.isErr() && result.unwrapErr().cause instanceof WaldeNetworkError) {
+  // No connection: keep the user signed in and offer to retry
+}
+```
+
 ### Authentication outside a browser
 
-In Node (a CLI, a script, a test), `MakeWalde({ url })` keeps the session in memory: a sign-in through `walde.auth()` authenticates every later `walde.cloud().api()` call of the same instance, and the session ends with the process. To keep it across processes, pass an `authStorage`: any object with synchronous `getItem`, `setItem`, and `removeItem`, such as a JSON file only the user can read. The SDK stores one item per pool under `walde.auth.<pool>`, reads it back in the next process, and clears it on sign-out.
+In Node (a CLI, a script, a test), `MakeWalde({ url })` keeps the session in memory: a sign-in through `walde.auth()` authenticates every later `walde.cloud().api()` call of the same instance, and the session ends with the process. To keep it across processes, pass an `authStorage`: any object with synchronous `getItem`, `setItem`, and `removeItem`, such as a JSON file only the user can read. The SDK stores one item per pool under `walde.auth.<pool>`, reads it back in the next process, and clears it on sign-out. While the default pool has a session, one more item under `walde.default-user-pool` holds that pool's name, which is no secret.
 
 ```typescript
 import { MakeWalde, type WaldeAuthStorage } from '@walde.ai/sdk';
@@ -210,7 +227,7 @@ async function signIn(email: string, password: string) {
 </template>
 ```
 
-The seven members: `user` (the `WaldeUser` or `null`; `user.id` is the stable key to store, `user.email` the sign-in email), `isAuthenticated`, `isLoading` (true only until the first session check finishes), `error` (the last failed session check, or `null`), `inGroup(name)` (accepts only the pool's group names), `auth` (sign-in, sign-up, session and sign-out; using it updates `user` everywhere), and `redirectBack()`. Every component reading the same pool shares one state.
+The seven members: `user` (the `WaldeUser` or `null`; `user.id` is the stable key to store, `user.email` the sign-in email), `isAuthenticated`, `isLoading` (true only until the first session check finishes), `error` (the error of the last session check, or `null`), `inGroup(name)` (accepts only the pool's group names), `auth` (sign-in, sign-up, session and sign-out; using it updates `user` everywhere), and `redirectBack()`. Every component reading the same pool shares one state.
 
 For a complete sign-in page, `useAuthPreset()` (or `useAuthPreset('members')`) returns the same `user`, `isAuthenticated`, `isLoading`, and `error`, plus `hasGoogle` and one action per flow. It renders nothing: the page owns the markup.
 
@@ -266,6 +283,32 @@ router.beforeEach(authGuard({ signIn: '/login', forbidden: '/forbidden' }));
 ```
 
 `true` admits any signed-in user of the default pool, `groups` admits members of any listed group, and `pool` switches to a named pool; group names are checked against that pool at compile time. A signed-out visitor goes to `/login?redirect=<original path>`, a signed-in user outside the groups goes to `/forbidden`, and on the sign-in page `redirectBack()` returns to the original path, replacing the history entry, or to `/` when the `redirect` value is missing or not a path on this site.
+
+Without a connection, a session check says nothing about who is signed in, so it signs nobody out. `useAuth()` keeps the `user` it knows and sets `error`, and the guard decides with that user, groups included. After a sign-out `user` is `null`, offline too. On a first page load offline no user is known yet: the guard lets the navigation through, to a route with `groups` as well, and the page renders with `user` `null` and `error` set. Give every guarded page an offline state, and never assume there that `user` is set:
+
+```vue
+<script setup lang="ts">
+import { computed } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { WaldeNetworkError } from '@walde.ai/sdk/browser';
+import { useAuth } from '@walde.ai/vue';
+
+const { user, error } = useAuth();
+const isOffline = computed(() => user.value === null && error.value instanceof WaldeNetworkError);
+
+const route = useRoute();
+const router = useRouter();
+// The guard checks the session again on every guarded navigation; `force` repeats the current one.
+const retry = () => router.replace({ path: route.path, query: route.query, force: true });
+</script>
+
+<template>
+  <p v-if="isOffline">You are offline. <button @click="retry">Try again</button></p>
+  <Orders v-else-if="user" :user-id="user.id" />
+</template>
+```
+
+`error` clears at the next check that gets an answer, which a guarded navigation runs. An app without guarded routes that starts offline has to reload the page. Every other failed check, such as a server error, clears `user` and sends the visitor to the sign-in page. The `instanceof` above needs one copy of `@walde.ai/sdk` in the bundle: when the app installs two, add `resolve: { dedupe: ['@walde.ai/sdk'] }` to the Vite configuration.
 
 Route guards only shape the interface: anyone can read the bundle and call the API directly. The Cloud API's `auth` member is what protects the data, so declare the same rule there.
 
