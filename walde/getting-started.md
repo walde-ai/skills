@@ -63,7 +63,19 @@ walde dev
 2. The Vite dev server from `dev/ui`.
 3. A TypeScript watcher over `dev/cloud`, which prints only errors under `[api]`.
 
-The Vite dev server proxies requests to `/_walde/api` to the local server, so frontend code calls API tasks exactly as it does in production. The notification relay is mocked locally: the server injects a stand-in configuration for `this.context.cloud` / `MakeWaldeCloud()`, and every notification a task pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed, so the success path of the contact-form pattern is testable in local development. A failed check prints its findings and stops before any server starts. Press `Ctrl+C` to stop the session; `cli.md` lists the warnings the command prints before starting.
+The Vite dev server proxies requests to `/_walde/api` to the local server, so frontend code calls API tasks exactly as it does in production. It never forwards `/_walde/dev/`, whose routes run the project's code for commands on this machine. If `dev/ui/vite.config.ts` has no `bypass` for that path, because the project is older, add it before you run Vite with `--host`; without it, anyone on your network can run those routes:
+
+```typescript
+function isLocalCommandRoute(url: string | undefined): boolean {
+  const { pathname } = new URL(url ?? '/', 'http://localhost');
+  return pathname.replace(/\/+/g, '/').startsWith('/_walde/dev/');
+}
+
+// in server.proxy, beside target and changeOrigin:
+bypass: (request) => (isLocalCommandRoute(request.url) ? false : undefined),
+```
+
+The notification relay is mocked locally: the server injects a stand-in configuration for `this.context.cloud` / `MakeWaldeCloud()`, and every notification a task pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed, so the success path of the contact-form pattern is testable in local development. A failed check prints its findings and stops before any server starts. Press `Ctrl+C` to stop the session; `cli.md` lists the warnings the command prints before starting.
 
 ## 6. Build and deploy
 

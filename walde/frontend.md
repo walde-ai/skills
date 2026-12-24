@@ -326,6 +326,72 @@ const src = walde.files('avatars').url(`users/${userId}.png`);
 
 `upload-refused` means the file is of another type or larger than the store accepts, and `target-expired` that the ten minutes passed: ask for a new target. The upload reports no progress. The page names a store by its file name and never imports its class: `walde files create`, `walde dev`, and the push regenerate the registry in `dev/ui/types/walde-cloud-api/index.d.ts` that types the names, so a name the project does not declare is a compile error. `url` exists only on a public store; a private file reaches the page through a download target a handler returns, opened with `window.open(target.url)`. Never build a `/_walde/files/` address by hand. A replaced public file shows within five minutes, so write a new path when a change must show at once.
 
+## Live updates
+
+A page listens to a feed the project declares (see `backend.md`, "Feeds") and changes without a reload. In a Vue component use `useFeed`, which starts to listen with the component and stops with it:
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue';
+import { useFeed, useWalde } from '@walde.ai/vue';
+
+const props = defineProps<{ orderId: string }>();
+const walde = useWalde();
+const status = ref('');
+
+async function loadOrder() {
+  const result = await walde.cloud().api().getOrder({ orderId: props.orderId }).resolve();
+  if (result.isOk()) status.value = result.value.status;
+}
+
+const { state, error } = useFeed('order-status', {
+  params: () => ({ orderId: props.orderId }),
+  onSync: () => loadOrder(),
+  onMessage: (message) => { status.value = message.status; },
+});
+</script>
+
+<template>
+  <p>{{ status }}</p>
+  <p v-if="error">Live updates are off. Reload the page to see changes.</p>
+  <p v-else-if="state === 'reconnecting'">Reconnecting...</p>
+</template>
+```
+
+- Load the page's data in `onSync` and nowhere else. It is called when messages start to arrive (`reason` is `first`) and again after every interruption in which some may have been missed (`gap`), so the page is never left with old data.
+- `params` is a value, a ref, or a getter, required for a feed that declares parameters. When it changes, the composable moves to the other stream. While it is `null` nothing is subscribed, for a page that waits for a sign-in.
+- `latest` is the last message, or `null` before the first. `state` is `connecting`, `connected`, `reconnecting`, or `disconnected`.
+- A message arrives once, but two messages can arrive out of order. When the order matters, put a version or a time in the message and ignore an older one.
+- For sensitive data the message says only that something changed: call `loadOrder()` in `onMessage` too.
+
+Without Vue, the same subscription is a chain. `subscribe` starts to listen and answers an object with `unsubscribe()`:
+
+```typescript
+const subscription = walde
+  .feed('order-status', { orderId: 'o-42' })
+  .onSync(({ reason }) => loadOrder(reason))
+  .onState((state) => showState(state))
+  .onError((error) => showEnded(error.reason))
+  .subscribe((message, info) => showStatus(message.status, info.publishedAt));
+
+subscription.unsubscribe();
+```
+
+A feed without parameters takes the name alone: `walde.feed('announcements')`, `useFeed('announcements')`. The page names a feed by its file name and never imports its class: `walde feed create`, `walde dev`, and the push regenerate the registry that types the names, the parameters, and the messages, so a name the project does not declare is a compile error.
+
+The SDK reconnects by itself, with growing waits and at once when the browser is online again, and follows a sign-in, a sign-out, and a refreshed session, so write no retry of your own. A subscription ends by itself only with a `WaldeFeedError`, whose `reason` is:
+
+| Reason | Meaning |
+|---|---|
+| `unknown-feed` | The deployed site has no feed of this name |
+| `unauthenticated` | The feed needs a signed-in user and there is none. Give `useFeed` `null` parameters until the user signed in |
+| `refused` | The feed's rule or its `authorize` does not admit this user with these parameters |
+| `too-many-subscriptions` | The page already listens to 100 streams |
+
+All feeds of a page share one connection, as long as the page uses one `MakeWalde()` instance: the plugin's, or one you export from a module. A page listens and cannot publish. To send something, call a Cloud API that publishes. When your site sends its own Content Security Policy header, add the host of `realtimeUrl` in `/_walde/manifests/feeds.json` to `connect-src`.
+
+Under `walde dev` the page listens to the local server, so a message published by a local handler or by `walde feed publish` changes the open page. The Vite proxy must cover `/_walde`, as the scaffolded one does.
+
 ## Two platform behaviours to know
 
 First, the site is a single-page application behind a CDN fallback: any request to an unknown path returns the HTML of `index.html`, never JSON. Route unknown paths to a 404 page in your router instead of expecting the server to answer them.

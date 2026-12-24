@@ -135,7 +135,7 @@ const pushed = await admin.site({ id: siteId }).cloud().tasks().directories({
 }).push().resolve();
 ```
 
-`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It waits until the platform has applied the deploy, usually 10 to 30 seconds, and errs with `WaldeCloudDeployError` when the deploy is refused or fails (its `outcome`, `reason`, and `deployId` say which and why). The result carries `deployId`, `deployState` (`completed`, or `unconfirmed` on a platform version that cannot report the outcome), `changes` (the counts of tasks, stores, and user pools the deploy changed), `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), `unconfiguredRequiredEntries` (the same entries, each with `kind` and `usedBy`, the tasks that need it), and `authSummary`. `unconfiguredRequiredEntriesOf(environment)` answers the same list from a `site({ id }).environment().get()` read. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
+`stores` and `userPools` are required; a directory that does not exist means none. The push reads every store, user pool, and task first, so a file that breaks a rule stops it before anything uploads. It waits until the platform has applied the deploy, usually 10 to 30 seconds, and errs with `WaldeCloudDeployError` when the deploy is refused or fails (its `outcome`, `reason`, and `deployId` say which and why). The result carries `deployId`, `deployState` (`completed`, or `unconfirmed` on a platform version that cannot report the outcome), `changes` (the counts of tasks, stores, and user pools the deploy changed), `containerWarnings` (what the platform says about the containers of the account, usually empty), `warnings` (for example a store schema JSON Schema cannot fully express), `unconfiguredRequired` (required environment entries with no value yet), `unconfiguredRequiredEntries` (the same entries, each with `kind` and `usedBy`, the tasks that need it), and `authSummary`. `unconfiguredRequiredEntriesOf(environment)` answers the same list from a `site({ id }).environment().get()` read. Use `.file({ path, stores, userPools })` in place of `.directories(...)` to push one task.
 
 A site's deploys can be read later, as `walde cloud deploy list` and `status` do:
 
@@ -192,6 +192,14 @@ await contracts.delete({ path: 'acme/2026/contract-42.pdf' }).resolve();
 ```
 
 A store name, a path, and a prefix are validated when the chain is built. `put` takes the content type as given and obeys the store's `accept` and size limit. A refusal resolves to the server's message, never a throw.
+
+The feed list, `admin.site({ id }).feeds().list()`, answers who may listen to each feed of the deployed site. It is gated by the `dev.feeds.list` permission:
+
+```typescript
+const feeds = (await admin.site({ id: siteId }).feeds().list().resolve()).unwrap();   // [{ name: 'order-status', mode: 'required', pools: ['customers'], parameters: true, authorize: 'method' }]
+```
+
+`mode` is `public`, `optional`, or `required`, and `authorize` is `none`, `any-params`, or `method`. The admin SDK publishes no message and listens to none.
 
 The chart of accounts chain manages the accounts of one book, with the same results and `WaldeChartError` reasons as a handler (see `backend.md`, "Ledgers and charts of accounts"). It is gated by the `dev.chart.read` and `dev.chart.manage` permissions and returns properties as stored:
 
@@ -260,7 +268,9 @@ Saved values reach every Cloud API Lambda of the site on their own; `ready` wait
 
 ## Usage
 
-`admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, the plan's allowances, and `planName`, the live plan's name or `""` without one), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
+`admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, the plan's allowances, and `planName`, the live plan's name or `""` without one), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Each item of a project names its `category`, such as `storage`, `apiCompute`, or `containerCompute` for the containers of its jobs and pools, whose quantities are `vcpuMinutes`, `memoryGigabyteMinutes`, and `diskGigabyteMinutes`. The breakdown's `workflows` lists what each workflow of a project cost (`projectId`, `projectName`, `workflow`, `microCredits`), the most expensive first, at full price; the agents and the projects count the same usage, so do not add it to `totalMicroCredits`.
+
+Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
 
 ## GitHub
 

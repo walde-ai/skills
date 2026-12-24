@@ -16,6 +16,7 @@ Walde is a platform for building high-performance web applications. It can build
 - Integration with any third-party API via cloud API/workers and securely stored secrets
 - Document Database, store and retrieve information
 - Object storage, store and retrieve large files
+- Live updates, change open pages the moment something happens on the server
 - Container Workers, run custom container images for complex logic and non-standard TCP or UDP protocols, in any language
 - Identity, authenticate user and offer different privilege levels, allow registration and OAuth-based SSO
 - Observability, logs and metrics for backend and frontend code that runs
@@ -96,6 +97,6 @@ walde/
 ├── cli.md             # The command reference for builder workflows
 ├── frontend.md        # The Vue UI structure and the SDK read path
 ├── admin.md           # The admin SDK for scripts: sites, content, assets, cloud push, configuration, usage, billing
-├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, charts of accounts
+├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, file stores, feeds, charts of accounts
 └── content.md         # The content model: formats, publishing, consumption
 ```

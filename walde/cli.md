@@ -32,9 +32,9 @@ When the account did not ask for a new password, the command prints `No password
 
 `walde init [<project-id>] [--path <path>] [--skip-install] [--confirm]` initialises a workspace as described in the getting-started file of this skill. With a project ID it writes `walde.json` with the default UI settings after one confirmation and scaffolds the workspace; without one it expects an existing `walde.json` that already carries a `projectId` and prompts for the UI settings. Both forms then run `npm install` in `dev/cloud` and `dev/ui`, unless `--skip-install` is given; a failed install keeps the workspace, exits with 1, and prints the `cd <folder> && npm install` commands that finish it. `--confirm` skips the confirmation and, without a project ID, takes the default UI settings instead of prompting; without a terminal (a script, CI, or an agent shell) the command exits with 1 and asks for `--confirm`.
 
-`walde dev [--path <path>]` checks the cloud code (see `walde push` below), syncs the user pool registries, and then starts three processes: the local cloud API server on `http://localhost:3001`, the Vite dev server of `dev/ui`, and a TypeScript watcher over `dev/cloud`. Their output streams with an `[api]` prefix (server and watcher) or a `[ui]` prefix; the watcher prints only errors, and its exit never stops the session. A failed check prints each finding under `[api]` and stops before any server starts. `--path` selects the workspace root; by default the command walks up from the current directory to the nearest one. `walde dev start` is the same command.
+`walde dev [--path <path>]` checks the cloud code (see `walde push` below), syncs the user pool registries, and then starts three processes: the local cloud API server on `http://localhost:3001`, the Vite dev server of `dev/ui`, and a TypeScript watcher over `dev/cloud`. Their output streams with an `[api]` prefix (server and watcher) or a `[ui]` prefix; the watcher prints only errors, and its exit never stops the session. A failed check prints each finding under `[api]` and stops before any server starts. The API server stops waiting for a handler at its task's timeout, as the platform does: an HTTP task then answers `504`, and the handler may keep running in the background. The limit is off while a debugger is attached, and memory is not limited locally. `--path` selects the workspace root; by default the command walks up from the current directory to the nearest one. `walde dev start` is the same command.
 
-Before starting, `walde dev` warns when the root `.gitignore` does not ignore `.walde/` (where the local store and user pool data lives, under `dev/cloud/.walde/`) or `dev/cloud/.env.local`, when `.env.local` is readable by other users or tracked by git, and, when the project declares a user pool, when the Vite proxy in `dev/ui/vite.config.ts` does not cover `/_walde`. Locally, sign-up, code resend, and password recovery print six-digit codes to the `[api]` stream instead of sending email, and notifications are logged there instead of emailed. When the project declares user pools, the server prints an `Auth summary (<defaultPool>):` that groups every API into `Public`, `Authenticated`, and `Restricted`. Delete a store's directory under `dev/cloud/.walde/stores/` to reset its local data.
+Before starting, `walde dev` warns when the root `.gitignore` does not ignore `.walde/` (where the local store and user pool data lives, under `dev/cloud/.walde/`) or `dev/cloud/.env.local`, when `.env.local` is readable by other users or tracked by git, and, when the project declares a user pool or a feed, when the Vite proxy in `dev/ui/vite.config.ts` does not cover `/_walde`. Locally, sign-up, code resend, and password recovery print six-digit codes to the `[api]` stream instead of sending email, and notifications are logged there instead of emailed. When the project declares user pools, the server prints an `Auth summary (<defaultPool>):` that groups every API into `Public`, `Authenticated`, and `Restricted`. Delete a store's directory under `dev/cloud/.walde/stores/` to reset its local data.
 
 ## Site management
 
@@ -77,6 +77,27 @@ Triggers (3):
   sync-crm           poll     schedule  every 15 minutes
   sync-crm           on-lead  event     lead.created
 ```
+
+When an API declares a [path](backend.md#endpoints-for-outside-callers), the push prints one row per custom path: the API, its path on the site, and who may call it (`public`, `sign-in optional`, or `sign-in required`). `walde dev` prints the same block at startup:
+
+```text
+Custom paths (2):
+  order-status    /_walde/api/orders/status    sign-in required
+  stripe-webhook  /_walde/api/webhooks/stripe  public
+```
+
+`walde push`, `walde cloud push`, and `walde dev` refuse a path with invalid syntax, one that starts with `/`, `_walde`, `ping`, or `sping`, two APIs with one path, and a path that is another API's name. The message names the files and says what to write.
+
+When tasks [share a Lambda](backend.md#sharing-a-lambda-between-cloud-apis), the push prints one row per shared Lambda: the runtime, its kind, its tasks, and what their Lambda can reach. A Lambda without any access shows `no permissions or secrets`:
+
+```text
+Shared Lambdas (3):
+  lookups  pooled   get-country, get-rate       store countries: read; secret RATES_TOKEN
+  orders   grouped  get-order, list-orders      store orders: read
+  orders   grouped  create-order, delete-order  store orders: write; secret ERP_TOKEN
+```
+
+`walde push`, `walde cloud push`, and `walde dev` refuse a shared runtime with an invalid name, one on a task with a schedule or an event trigger, and one name declared with two settings; the push also refuses a shared Lambda with more than 50 MB of code. The platform can refuse two more cases, and each message says what to do: `iam/policy-size`, when the grants of a pool do not fit one policy (split the pool, or use `WaldeRuntime.grouped`), and `runtime/crossed-move`, when a push swaps tasks between two shared Lambdas (push one change, then the other).
 
 Once the platform has applied the cloud code, the push prints what the deploy changed under the cloud code step:
 
@@ -226,7 +247,7 @@ $ walde task create --name Oops --kind task --trigger schedule
 walde task create --trigger schedule requires --every <duration> (15m, 2h, 1d) or --daily <HH:MM> with --time-zone <name>: a schedule runs on its own once deployed, so choose when.
 ```
 
-`walde task run <task> --trigger <triggerId> [--data <json>] [--format json] [--port <port>]` delivers one trigger of a task to the running `walde dev`, which runs the task the way a deployed queue would, and prints the outcome. On an event trigger `--data` carries the event's payload and is required (`An event trigger needs --data with the event payload.`); the line then reads `<task>/<triggerId> (event): succeeded in 9 ms`. Under `walde dev` a schedule never fires by itself: the server lists the triggers at startup (`Local trigger: nightly-digest/schedule  schedule  every day at 08:00 Europe/Rome  (run: walde task run nightly-digest --trigger schedule)`) and this command is how one runs. The exit code is 0 when the task succeeded and 1 otherwise; `--data` delivers that JSON in place of the schedule's static input, `--format json` prints the outcome document, and `--port` names a dev server started on another port than 3001. An unknown task or trigger, a `walde dev` that is not running, and a payload the task refuses all exit with 1; a refused payload is also appended to `dev/cloud/.walde/dead-letters/<task>/<triggerId>.jsonl`, the local stand-in for the dead-letter queue.
+`walde task run <task> --trigger <triggerId> [--data <json>] [--format json] [--port <port>]` delivers one trigger of a task to the running `walde dev`, which runs the task the way a deployed queue would, and prints the outcome. On an event trigger `--data` carries the event's payload and is required (`An event trigger needs --data with the event payload.`); the line then reads `<task>/<triggerId> (event): succeeded in 9 ms`. Under `walde dev` a schedule never fires by itself: the server lists the triggers at startup (`Local trigger: nightly-digest/schedule  schedule  every day at 08:00 Europe/Rome  (run: walde task run nightly-digest --trigger schedule)`) and this command is how one runs. The exit code is 0 when the task succeeded and 1 otherwise; `--data` delivers that JSON in place of the schedule's static input, `--format json` prints the outcome document, and `--port` names a dev server started on another port than 3001. A run past the task's timeout (30 seconds unless its `runtime` says otherwise) fails with `Task timed out after 30 seconds; the handler may still be running`. An unknown task or trigger, a `walde dev` that is not running, and a payload the task refuses all exit with 1; a refused payload is also appended to `dev/cloud/.walde/dead-letters/<task>/<triggerId>.jsonl`, the local stand-in for the dead-letter queue.
 
 ```text
 $ walde task run nightly-digest --trigger schedule
@@ -321,6 +342,44 @@ $ walde files delete avatars --path users/grace.png --confirm
 ```
 
 `ls` takes `--cursor` for the next page and `--json` for `{ "items": [...], "nextCursor": "" }`. `get` without `--out` prints the file's path, size, content type, and modification instant as JSON. `put` derives the content type from common extensions and asks for `--content-type` for any other file; the store's `accept` and size limit apply as they do to a browser upload, and a refusal names the rule broken. `delete` asks for `--confirm` and succeeds when the file is already gone. These commands never need a handler: use them to seed a store, check what a visitor uploaded, or clean up after a test.
+
+## Feeds
+
+`walde feed create --name <Name> (--public | --pool <name>) [--param <name>]...` scaffolds `dev/cloud/src/feeds/<name>.ts` and updates the registry that types the feed's name in the page. Say who may listen with exactly one of `--public` and `--pool <name>`, a user pool of the project. Repeat `--param` for each text parameter. The command never overwrites a file.
+
+```
+$ walde feed create --name OrderStatus --pool customers --param orderId
+✓ Created feed 'OrderStatus'
+  Feed:  dev/cloud/src/feeds/order-status.ts
+  Class: OrderStatus
+```
+
+A feed created with both `--pool` and `--param` holds an `authorize` that refuses everyone until you write the check (see `backend.md`, "Feeds"). Every scaffolded `message` is an empty object to fill in.
+
+`walde feed list` prints the feeds of a deployed site and takes `--site-id <siteId>` and `--target <stageName>` as the store commands do:
+
+```
+$ walde feed list
+NAME           AUDIENCE               PARAMETERS  AUTHORIZE
+announcements  public                 no          -
+order-status   signed in (customers)  yes         method
+team-board     signed in (staff)      yes         any params
+```
+
+A rule limited to some groups or users also reads as `signed in`, and an optional rule as `anyone, user known (<pools>)`.
+
+Two commands debug the feeds of the running `walde dev`. They never reach a deployed site. `listen` prints every message published locally to the feed, or those of one stream with `--params`, until `Ctrl+C`; it skips the feed's rule. `publish` sends one message, checked against the feed's schemas as a handler's is:
+
+```
+$ walde feed listen order-status
+Listening to order-status on walde dev. Press Ctrl+C to stop.
+2026-12-22T10:15:30.123Z  {"orderId":"o-42"}  {"status":"shipped"}
+
+$ walde feed publish order-status --params '{"orderId":"o-42"}' --message '{"status":"shipped"}'
+Published order-status (message 3f0c9d1e-6a0b-4a57-9a35-0f6f7f0d2b11) to 2 subscriptions
+```
+
+The count is of open pages and `listen` commands, and zero is a success. Both take `--port <port>` (3001 by default) and `--format json`, which prints one JSON document per line: `{"id","publishedAt","params","message"}` for each message, `{"id","publishedAt","subscriptions"}` for a publication. A failure prints its cause on stderr and exits with 1.
 
 ## Charts of accounts and accounts
 

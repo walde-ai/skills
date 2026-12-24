@@ -1,12 +1,12 @@
 # Backend: Cloud API handlers and stores
 
-Serverless functions and native document stores the Walde way, plus the map of everything a Walde backend can be. In the workspace you author four backend primitives: Cloud API handlers, which receive validated input, compute a response, and optionally relay a notification or publish an event; scheduled and event-driven tasks, which run when a schedule says so or when an event is published; native document stores, which persist structured documents per site; and file stores, which keep the files your handlers store and your visitors upload, and serve them privately or from the site's origin. When a feature needs more than handlers, tasks and stores can do, the capability scope below states where that work comes from.
+Serverless functions and native document stores the Walde way, plus the map of everything a Walde backend can be. In the workspace you author five backend primitives: Cloud API handlers, which receive validated input, compute a response, and optionally relay a notification or publish an event; scheduled and event-driven tasks, which run when a schedule says so or when an event is published; native document stores, which persist structured documents per site; file stores, which keep the files your handlers store and your visitors upload, and serve them privately or from the site's origin; and feeds, which carry messages from your handlers to the pages that are open. When a feature needs more than handlers, tasks and stores can do, the capability scope below states where that work comes from.
 
 ## The backend capability scope
 
 Be explicit about which side of this scope a feature falls on when you plan or scope backend work, because the two sides are built differently.
 
-The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, and file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address. Build these directly and feature-complete; no one else is involved.
+The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address, and feeds, which change a page while a visitor has it open. Build these directly and feature-complete; no one else is involved.
 
 Beyond the native surface, Walde supports payments, independent running containers, AI agents running as part of the product, storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
 
@@ -33,9 +33,75 @@ export class MyApi extends WaldeApi<MyApiInput, MyApiOutput> {
 }
 ```
 
-Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
+Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API answers at `/_walde/api/<kebab-name>` unless it declares a `path` (see [Endpoints for outside callers](#endpoints-for-outside-callers)). An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
 
 Tasks run on Node.js 22, so a task may import the Node.js built-ins (`node:crypto`, `node:fs`, `Buffer`, `process`). The cloud package `walde init` scaffolds declares `@types/node`, which the type-check of `walde push` and `walde dev` needs to resolve them. In a workspace whose `dev/cloud/package.json` lacks it, the push fails with `TS2307: Cannot find module 'node:crypto'` and a hint; run `npm install --save-dev @types/node@22` in `dev/cloud`.
+
+## Memory and timeout
+
+A task runs with 512 MB of memory and stops after 30 seconds. A task that needs more, or that should fail sooner, declares its `runtime`:
+
+```typescript
+import { WaldeInput, WaldeRuntime, WaldeSchedule, WaldeTask, WaldeTrigger } from '@walde.ai/sdk';
+
+export class ImportPrices extends WaldeTask {
+  readonly inputSchema = WaldeInput.none();
+  readonly runtime = WaldeRuntime.dedicated({ memory: 2048, timeout: '10m' });
+  readonly triggers = [WaldeTrigger.schedule('nightly', WaldeSchedule.daily().at('02:00').inTimeZone('Europe/Rome'))];
+
+  async handler(): Promise<void> {
+    // long work
+  }
+}
+```
+
+| Option | Values | Default |
+|---|---|---|
+| `memory` | A whole number of megabytes from 256 to 3008. More memory also gives the task more CPU | 512 |
+| `timeout` | A whole number followed by `s`, `m`, or `h`, from `'1s'` to `'15m'`; one unit only, so write `'90s'`, not `'1m 30s'` | `'30s'` |
+
+- **HTTP tasks answer within 30 seconds.** A `WaldeApi` may raise its memory or shorten its timeout, but `walde push` refuses a timeout above `'30s'`. Move longer work to a task started by an event: the API emits the event and answers at once.
+- **Memory is part of the price.** Compute is billed as duration multiplied by memory, so a task with 2048 MB costs four times as much per second as one with 512. Raise it for work that runs out of memory or gets faster with more CPU.
+- **A longer timeout delays retries.** A run that times out is delivered again only after the task's timeout plus two and a half minutes, five times at most. Keep the timeout close to what the work needs.
+- **Update every CLI that pushes the project.** A CLI released before this option pushes the task with the defaults, whatever the file declares, so update it on each machine and in CI before you declare a runtime.
+
+Changing either value takes effect with the next `walde push`, also when the code is the same. Two tasks can share one value: export it from a module and assign it in both. With `dedicated` each still gets a Lambda of its own.
+
+## Sharing a Lambda between Cloud APIs
+
+Every task gets a Lambda function of its own unless its runtime says otherwise. Many small APIs can share one, which means fewer cold starts for operations called one after the other. Export one runtime and use it in each API:
+
+```typescript
+// dev/cloud/src/runtimes/orders.ts
+import { WaldeRuntime } from '@walde.ai/sdk';
+
+export const OrdersRuntime = WaldeRuntime.grouped('orders', { memory: 1024 });
+```
+
+```typescript
+// dev/cloud/src/apis/delete-order.ts
+export class DeleteOrder extends WaldeApi<DeleteOrderInput, DeleteOrderOutput> {
+  readonly inputSchema = DeleteOrderInputSchema;
+  readonly runtime = OrdersRuntime;
+  readonly auth = WaldeAuth.groups('admin');
+  readonly permissions = [Orders.grant().write()];
+  // ...
+}
+```
+
+Use `grouped`. It puts together only the tasks that declare the same permissions and the same secrets, so each task keeps exactly the access it declared. With two APIs that read orders and two that write them, `dedicated` deploys four Lambdas and `grouped` two.
+
+`WaldeRuntime.pooled('orders', { memory: 1024 })` puts every task that names it in one Lambda. **In a pool, every task's code can read the secrets of all tasks in the pool, and reach every store, pool, and file any of them may reach.** `this.cloud()` and `this.env` still answer only what the running task declares, but code that bypasses them is not stopped. Choose it only when all the tasks may see everything the others see.
+
+What to know in both kinds:
+
+- **Nothing changes for callers.** Each API keeps its path, its `auth` rule, its types, and its errors, and keeps answering while a push moves it to another Lambda.
+- **Only HTTP tasks can share.** `walde push` and `walde dev` refuse a shared runtime on a task with a schedule or an event trigger.
+- **Tasks share the process.** A variable at the top level of a common module keeps its value between calls of different tasks. Never keep a caller's data there.
+- **Tasks share the plain variables.** The variables of every task in the Lambda are in its environment. Declare what each task reads anyway: a read a task does not declare finds no value, unless another task of the same Lambda declares it.
+- **Log through `this.context.logger`.** Its lines carry the task's name and execution id. `console.log` lines carry neither, so in a shared log you cannot tell which task wrote them.
+- **One memory size serves all.** The memory and the timeout apply to every task of the runtime, and a small task pays for the memory of the largest. A task that runs out of memory ends the process for the others too.
+- **One name, one declaration.** Two tasks that declare the same name with other settings are refused; export one value and use it in both.
 
 ## Scheduled tasks
 
@@ -201,6 +267,8 @@ Use `z.strictObject` (the scaffolded default) so a body carrying any key the sch
 
 The platform validates every request against the declared `inputSchema` before your code runs. Malformed input receives an HTTP 400 with an empty `payload` and a `metadata.error` string beginning with the stable `Invalid input:` prefix, followed by the per-field issues. The issues read `<field path> (<issue message>)`, separated by semicolons, at most ten. Rely on the prefix and the status, never on the issue prose. An absent or empty body is validated as `undefined`, so it fails unless the schema accepts `undefined`. Because structural validation is handled for you, the handler implements only semantic rules. The handler receives the schema's parsed output: transforms applied, defaults filled, unknown keys rejected. The platform validates input only: an output schema in the contracts file documents the response but is not enforced.
 
+One kind of API is the exception: with `WaldeInput.rawRequest()` nothing is parsed or validated, and the handler receives the request as it arrived (see Webhooks from other services).
+
 To unit-test a task without deploying it, `@walde.ai/sdk/node` exports `createTaskContext`, `RecordingTaskLogger`, and `invokeTask`, which run the task through the same runtime the deployed Lambda uses.
 
 ## The registry and the frontend call chain
@@ -229,11 +297,13 @@ if (result.isErr()) {
 }
 ```
 
-The method name maps to the endpoint `/_walde/api/<kebab-name>`. The call is a GET when the registered input type is `undefined` and the method is called without arguments; any other input makes it a POST with the input as the raw JSON body. The response uses the standard envelope: success returns `{ payload, metadata: {} }` and the chain resolves to `ok(payload)`; an error status returns `{ payload: {}, metadata: { error } }` and the chain resolves to `err(message)`. Until an API is created, `walde.cloud().api()` returns an empty object with no methods.
+The method name maps to the API's name, and the call goes to the API's URL: `/_walde/api/<kebab-name>`, or the `path` the API declares, which the SDK reads from the site's public manifest. The method stays the same when the path changes. The call is a GET when the registered input type is `undefined` and the method is called without arguments; any other input makes it a POST with the input as the raw JSON body. The response uses the standard envelope: success returns `{ payload, metadata: {} }` and the chain resolves to `ok(payload)`; an error status returns `{ payload: {}, metadata: { error } }` and the chain resolves to `err(message)`. Until an API is created, `walde.cloud().api()` returns an empty object with no methods.
 
 A call never mutates its input, so the method accepts the registered input deeply `readonly`: pass a `readonly T[]` (from a Vue store, say), or one nested inside an object, as it is, without copying or casting. The resolved output keeps the registered type.
 
 When a handler throws, the deployed endpoint answers `500` with `Internal error (error id <id>)` in `metadata.error`, the same id in `metadata.errorId`, and `internal` in `metadata.code`. When the task cannot run as deployed, most often because a required environment entry has no value on that stage, it answers `Task misconfigured (error id <id>)` with the code `misconfigured` and never runs the handler; the response names no entry, and `walde deploy status` or `walde env list` lists the entries to set. Read `error.code` from `resolveDetailed()` to show "not configured yet" instead of a generic failure. The thrown message stays in the function's log under that id and never reaches the caller, so a library error carrying a connection string or an internal host is not exposed. Read the id from the call's `resolveDetailed()`, which answers the same failure as `resolve()` but as a `WaldeCloudApiError` with `message`, `errorId` (unset when the failure has none), `statusCode`, and the whole `metadata`; `resolve()` keeps answering the message string. Show the error id to the user or log it in the frontend, so a failure can be traced: `walde cloud error <errorId>` (see `cli.md`) or `admin.site({ id }).taskErrors().find({ errorId })` (see `admin.md`) returns the task, the message, and the stack for an id from the last 30 days. If the id is not found, send it to Walde support, who can search further back. Only `walde dev` returns the thrown message, for local debugging. To show a caller a refusal of its own, throw `WaldeForbiddenError` (a `403` with its message) or let `inputSchema` refuse the input (a `400`); never rely on a thrown message reaching the frontend.
+
+An API that takes the raw request has no method on `walde.cloud().api()`: it is called by other services, not by your frontend. Its registry entry stays as the CLI wrote it.
 
 ## The notification relay
 
@@ -673,6 +743,109 @@ Removing or renaming a file store file deletes its files on the next push. While
 
 Under `walde dev`, each file store keeps its files under `dev/cloud/.walde/files/<store>/<path>`, logs one line per store (`Local file store: contracts (dev/cloud/.walde/files/contracts)`), enforces `accept` and `maxSizeBytes` as deployed, and answers download targets, upload targets, and a public store's addresses at the dev server's own origin, so a page uploads and shows files locally exactly as deployed. After a push, the `walde files` commands list, seed, inspect, and remove a site's files (see the CLI file of this skill). Local files never reach AWS and stay off git with the rest of `dev/cloud/.walde/`.
 
+## Feeds
+
+A feed changes a page while it is open. A handler publishes a typed message, and every page that listens at that moment receives it, usually within a second. Use one when a page must change because of something that happened on the server: an order that ships, a scoreboard, a comment by another visitor, the progress of an import. Do not use one for:
+
+- a value the page reads once: call a Cloud API;
+- a message that must not be lost: a feed keeps nothing, so a page that was closed or offline never receives what it missed. Keep the data in a store, and let the feed say that it changed;
+- a message from one browser to another: a page cannot publish. It calls a Cloud API, which checks the caller and publishes.
+
+### Declaring a feed
+
+Scaffold one with `walde feed create --name OrderStatus --pool customers --param orderId`, or `walde feed create --name Announcements --public` for a feed everyone may listen to. The command writes one file under `dev/cloud/src/feeds/`, named by the feed (one to fifty lowercase letters, digits, or dashes, starting with a letter). The file exports exactly one class by name, the PascalCase form of the file stem with no suffix, never as a default export.
+
+```typescript
+// dev/cloud/src/feeds/order-status.ts
+import { WaldeAuth, WaldeFeed } from '@walde.ai/sdk';
+import type { WaldeFeedSubscriber } from '@walde.ai/sdk';
+import { z } from 'zod';
+import { OrdersStore } from '../stores/orders';
+import { CustomersUserPool } from '../user-pools/customers';
+
+export class OrderStatus extends WaldeFeed {
+  readonly params = z.object({ orderId: z.string() });
+  readonly message = z.object({ status: z.enum(['paid', 'shipped', 'delivered']) });
+  readonly auth = WaldeAuth.pool(CustomersUserPool);
+  readonly permissions = [OrdersStore.grant().read()];
+
+  // Decides whether this user may listen with these parameters
+  async authorize({ user, params }: WaldeFeedSubscriber<this>): Promise<boolean> {
+    const found = await this.cloud().store(OrdersStore).get({ orderId: params.orderId }).resolve();
+    return found.isOk() && found.value.isSome() && found.value.value.customerId === user.id;
+  }
+}
+
+// dev/cloud/src/feeds/announcements.ts
+import { WaldeAuth, WaldeFeed, WaldeInput } from '@walde.ai/sdk';
+import { z } from 'zod';
+
+export class Announcements extends WaldeFeed {
+  readonly params = WaldeInput.none();
+  readonly message = z.object({ text: z.string() });
+  readonly auth = WaldeAuth.public();
+}
+```
+
+| Member | Rule |
+|---|---|
+| `params` | Required. Splits the feed into streams: a page that asks for order 42 receives the messages of order 42 alone. An object schema whose values are strings, numbers, or booleans, at most 1,024 bytes, without defaults or transforms; `WaldeInput.none()` for a feed with one stream. |
+| `message` | Required. An object schema, at most 64 KiB as JSON. Send what changed or its id, never a whole list. |
+| `auth` | Required, with no default. The rules are those of a Cloud API (see "Securing Cloud APIs"): `WaldeAuth.public()`, `.pool(...)`, `.groups(...)`, and the others. |
+| `authorize` | Required when the feed has parameters and is not public. Answers `true` to admit; `false`, an exception, and more than 8 seconds each refuse. Write `readonly authorize = WaldeFeed.ANY_PARAMS` instead when every user the rule admits may use any value, never when a parameter names something that belongs to one user. |
+| `permissions` | The grants `authorize` uses. A feed cannot hold a grant to publish. |
+
+Under `WaldeAuth.optional()` the `user` that `authorize` receives is an `Option`. A site holds at most 50 feeds, and the push names the limit when it is reached.
+
+### Publishing from a handler
+
+Grant the feed in `readonly permissions`, change the data first, then publish:
+
+```typescript
+// dev/cloud/src/tasks/ship-order.ts
+import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
+import { ShipOrderInputSchema } from '../contracts/ship-order';
+import type { ShipOrderInput } from '../contracts/ship-order';
+import { OrderStatus } from '../feeds/order-status';
+import { OrdersStore } from '../stores/orders';
+
+export class ShipOrder extends WaldeApi<ShipOrderInput, { orderId: string }> {
+  readonly inputSchema = ShipOrderInputSchema;
+  readonly auth = WaldeAuth.groups('staff');
+  readonly permissions = [OrdersStore.grant().write(), OrderStatus.grant().publish()];
+
+  async handler({ orderId, customerId }: ShipOrderInput) {
+    const saved = await this.cloud().store(OrdersStore).put({ orderId, customerId, status: 'shipped' }).resolve();
+    if (saved.isErr()) {
+      throw saved.error;
+    }
+    const published = await this.cloud().feed(OrderStatus, { orderId }).publish({ status: 'shipped' }).resolve();
+    if (published.isErr()) {
+      this.context.logger.warn('the order shipped, and open pages were not told', { reason: published.error.reason });
+    }
+    return { orderId };
+  }
+}
+```
+
+A feed without parameters takes no second argument: `this.cloud().feed(Announcements).publish({ text: 'We open at nine' })`. A successful publication answers `{ id, publishedAt }`, also when nobody listens. The SDK already tries three times, so a failure is a value to log and not a reason to fail the visitor's request: a page loads the current data again when it reconnects.
+
+| Error | When |
+|---|---|
+| `WaldeFeedMessageError`, reason `params-invalid`, `message-invalid`, or `message-too-large` | The parameters or the message do not fit the feed's schemas or limits |
+| `WaldeFeedPublishError`, reason `throttled`, `unavailable`, or `refused` | The message was not accepted after the attempts |
+| `WaldeFeedAccessError`, thrown | The handler holds no grant for the feed. It also fails to compile. |
+
+### Who can read what
+
+Everyone can read every message of a public feed. On a feed with a rule, a user who loses access goes on receiving messages for a while, because access is checked when a page starts to listen and then every fifteen minutes: up to 18 minutes for what `authorize` reads, and up to 23 minutes for a user removed from a group. A visitor who keeps an old sign-in token on purpose can stretch the second case to about 75 minutes. For sensitive data publish only that something changed, such as `{ changedId }`, and let the page read the data through a Cloud API with `auth`.
+
+### Removal and local development
+
+Removing or renaming a feed file ends the feed on the next push, and the pages that listen to it receive the error `unknown-feed`. A feed keeps no data, so nothing protects it. `walde push` prints the feeds the deploy created or deleted (`1 feed created`).
+
+`walde dev` serves the feeds with the same rules as a deployed site. It prints who may listen (`Feeds: announcements (public), order-status (customers)`) and one line per subscription, message, and refusal, with the cause of a refusal, which a deployed site does not tell the page. `walde feed listen` and `walde feed publish` watch and send messages from the terminal (see the CLI file of this skill). A page opened on another device through the network address of Vite receives no local messages. To listen from a page, see "Live updates" in the frontend file of this skill.
+
 ## Ledgers and charts of accounts
 
 A chart of accounts holds the accounts an accounting application posts against, kept per book: a book is a string you choose, typically one per company, so two companies never share an account. A site declares any number of charts, one file each under `dev/cloud/src/charts/`, named by the file; `walde chart create <name>` scaffolds one. Accounts are created at run time by handlers, by `walde account`, and by the admin SDK; a deploy never writes them.
@@ -1007,7 +1180,159 @@ For per-record ownership checks or stage-specific allowlists, throw `WaldeForbid
 
 Both `walde dev` startup and `walde push` (and `walde cloud api push`) print `Auth summary (<defaultPool>):` grouping every handler into Public, Authenticated, and Restricted so accidental exposure is visible before or immediately on deploy. On the frontend, `walde.cloud().api().<name>(...)` reads `/_walde/manifests/user-pools.json`, refreshes expiring tokens, and attaches `Authorization: Bearer <token>` automatically on both `GET` and `POST` calls with no token code in UI components.
 
+## Endpoints for outside callers
+
+An API answers at `/_walde/api/<kebab-name>`. When another service stores the URL, give the API a fixed one with `path`:
+
+```typescript
+export class StripeWebhook extends WaldeApi<StripeWebhookInput, void> {
+  readonly path = 'webhooks/stripe';   // https://<site>/_walde/api/webhooks/stripe
+```
+
+- Write only what follows `/_walde/api/`: 1 to 5 parts joined by `/`, at most 120 characters. Each part has 1 to 60 lowercase letters, digits, or dashes, with no dash at either end. There are no parameters and no wildcards, and the first part cannot be `ping` or `sping`.
+- The path replaces the name in the URL, so `/_walde/api/stripe-webhook` answers `404`. So do a trailing slash, another letter case, and an extra part. The file, the logs, and `walde.cloud().api().<name>()` keep the name.
+- Two APIs cannot share a path, and a path cannot be the name of another API.
+- `path` belongs to `WaldeApi`; a plain `WaldeTask` has no URL.
+
+A path is public knowledge and proves nothing about the caller. The site publishes it in its public manifest, so a path that is hard to guess protects nothing. `auth` says who may call the API, on a custom path as on any other: declare `WaldeAuth.public()` for a caller without a Walde session, and check in the handler who sent the request (see [Webhooks from other services](#webhooks-from-other-services)).
+
+An outside caller cannot do everything over a Cloud API:
+
+| What the caller needs | What happens |
+|---|---|
+| A JSON body by `POST` | Works, checked by `inputSchema`. Use `z.object`, not `z.strictObject`, because the sender may add members |
+| The raw body, the request headers, the query string, or a body that is not JSON | Works with `WaldeInput.rawRequest()` alone |
+| A method other than `GET` and `POST` | `404` |
+| A plain-text answer, such as a verification challenge | Not possible: the answer is always the JSON envelope |
+| A call from a page on another origin | Works by design for a public API: any website can call it from a visitor's browser and read the answer, because every answer of a handler carries `Access-Control-Allow-Origin: *`. This covers a `GET`, and a `POST` with the content type `text/plain`. A call that needs a preflight, such as one with an `Authorization` header or with `Content-Type: application/json`, is blocked, because `OPTIONS` is not answered |
+
+Senders deliver an event again when they get no answer in time or an error, and sometimes without a reason. Make the work idempotent on the event's id.
+
+Everybody can call a public URL, from a script or from any website, and every request that reaches the handler is charged, one that `inputSchema` refuses included. No firewall and no limit per URL stands in front of it. Check the input strictly, such as the format of an id, before any call to another service.
+
+### Changing a path
+
+One push replaces the old URL, and a caller that still uses it gets `404`. When somebody else stores the URL, change it in three steps, from a default URL to a custom one too:
+
+1. Move the handler's logic to an interactor, and add a second API file with the new path that calls it. Push.
+2. Change the URL at the caller, and wait until the old one receives no more requests.
+3. Delete the first file. Push.
+
+Before the first path of a project, update two things. Everybody who pushes needs a CLI that knows paths, because an older one ignores `path` and publishes the API at its name again. A frontend that calls the API needs a current `@walde.ai/sdk`, because an older one calls the name. A page that is open during the push calls the old path until it is reloaded.
+
+## Webhooks from other services
+
+Stripe, GitHub, Shopify, and similar services sign the exact bytes of a webhook's body and send the signature in a header. Without a check of that signature, anyone who knows the URL can send a false "payment succeeded". Declare `WaldeInput.rawRequest()` to receive the request as it arrived: `method`, `path`, `query`, `headers`, `header(name)`, `body` (the bytes), and `text()`.
+
+Scaffold the API with `walde task create --name StripeWebhook --kind api`, then replace the generated input type and schema:
+
+```typescript
+// dev/cloud/src/contracts/stripe-webhook.ts
+import type { WaldeRawRequest } from '@walde.ai/sdk';
+import { z } from 'zod';
+
+export type StripeWebhookInput = WaldeRawRequest;
+export type StripeWebhookOutput = void;
+
+// z.object, not z.strictObject: Stripe sends many more members and may add others.
+export const StripeEventSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  data: z.object({ object: z.object({ id: z.string() }) }),
+});
+```
+
+```typescript
+// dev/cloud/src/domain/verify-stripe-signature.ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { WaldeForbiddenError } from '@walde.ai/sdk';
+import type { WaldeRawRequest } from '@walde.ai/sdk';
+
+const TOLERANCE_SECONDS = 300;
+
+export function verifyStripeSignature(request: WaldeRawRequest, secret: string, nowSeconds: number): void {
+  const header = request.header('stripe-signature');
+  const entries = (header.isSome() ? header.value : '').split(',').map((entry) => entry.trim().split('='));
+  const timestamp = entries.filter(([key]) => key === 't').map(([, value = '']) => value)[0] ?? '';
+  const signatures = entries
+    .filter(([key, value = '']) => key === 'v1' && /^[0-9a-f]{64}$/.test(value))
+    .map(([, value = '']) => Buffer.from(value, 'hex'));
+
+  const expected = createHmac('sha256', secret).update(`${timestamp}.`).update(request.body).digest();
+  const authentic = signatures.some((signature) => timingSafeEqual(signature, expected));
+  const recent = Math.abs(nowSeconds - Number(timestamp)) <= TOLERANCE_SECONDS;
+  if (!authentic || !recent) {
+    throw new WaldeForbiddenError('the signature is not valid.');
+  }
+}
+```
+
+```typescript
+// dev/cloud/src/tasks/stripe-webhook.ts
+import { WaldeApi, WaldeAuth, WaldeEnv, WaldeInput } from '@walde.ai/sdk';
+import { InvoicePaid } from '../contracts/invoice-paid';
+import { StripeEventSchema } from '../contracts/stripe-webhook';
+import type { StripeWebhookInput } from '../contracts/stripe-webhook';
+import { verifyStripeSignature } from '../domain/verify-stripe-signature';
+
+export class StripeWebhook extends WaldeApi<StripeWebhookInput, void> {
+  readonly path        = 'webhooks/stripe';
+  readonly auth        = WaldeAuth.public();        // Stripe has no Walde session
+  readonly inputSchema = WaldeInput.rawRequest();   // the input is the request as it arrived
+  readonly environment = { STRIPE_WEBHOOK_SECRET: WaldeEnv.secret() };
+
+  async handler(request: StripeWebhookInput): Promise<void> {
+    // First the signature, then the content.
+    verifyStripeSignature(request, this.env.STRIPE_WEBHOOK_SECRET, Date.now() / 1000);
+
+    const event = StripeEventSchema.parse(JSON.parse(request.text()));
+    if (event.type !== 'invoice.paid') {
+      return;                                       // 200: Stripe must not send it again
+    }
+
+    // Start the work and answer. A failure here answers 500, and Stripe sends the event again.
+    const published = await this.context.cloud.events()
+      .emit(InvoicePaid, { invoiceId: event.data.object.id, stripeEventId: event.id })
+      .resolve();
+    if (published.isErr()) {
+      throw new Error(published.error.message);
+    }
+  }
+}
+```
+
+`InvoicePaid` is an application event with the payload `{ invoiceId, stripeEventId }`, and a task that subscribes to it does the work (see Event-driven tasks). Register `https://<site>/_walde/api/webhooks/stripe` with Stripe.
+
+Follow these rules in every webhook:
+
+- Check the signature first, over `request.body`. Parse only afterwards, and put no payload into an error message, because thrown messages are logged.
+- Compare signatures with `timingSafeEqual`, never with `===`. It throws when the lengths differ, so accept only well-formed signatures before it.
+- Refuse a false signature with `WaldeForbiddenError`, which answers `403`. Any other error answers `500`, which most senders treat as "try again".
+- Make the work idempotent on something inside the signed body, such as the event id: the same delivery may arrive twice. Do the recording in the task that does the work. Stripe signs a timestamp, so an old event can be refused; GitHub and Shopify sign the body alone, and their delivery ids are not covered by the signature.
+- Answer quickly: Shopify waits 5 seconds and GitHub 10. Check, publish an event, and return.
+- The API must be public. `walde push` and `walde dev` refuse it otherwise, also when a first user pool changes the default rule to signed-in users. Cookies are not passed; `Authorization` is.
+
+A request larger than about 6 MB never reaches the handler, and one with a binary body stops at about 4.5 MB. The answer is always the JSON envelope, so a service that checks a new URL by reading back a challenge, as Meta and Slack do, cannot use a Cloud API yet. A service that signs the full URL, as Twilio does, needs your public URL as a declared variable, because the handler cannot see the host.
+
+Test the handler with `simulateRawRequest`:
+
+```typescript
+import { invokeTask, simulateRawRequest } from '@walde.ai/sdk/node';
+
+const outcome = await invokeTask(new StripeWebhook(), simulateRawRequest({
+  method: 'POST',
+  body,                                                   // a string or a Uint8Array
+  headers: { 'Stripe-Signature': signForTest(body) },     // the test's own function
+  path: 'webhooks/stripe',                                // optional: what the API declares as its path
+}));
+outcome.kind;   // 'succeeded', or 'forbidden' for a wrong signature
+```
+
+Under `walde dev`, `stripe listen --forward-to localhost:<port>/_walde/api/webhooks/stripe` sends real test events and prints the signing secret to put into `dev/cloud/.env.local`.
+
 ## Configuration and secrets
+
+Tasks that share a Lambda also share its plain variables, and in a pool its secrets: see [Sharing a Lambda between Cloud APIs](#sharing-a-lambda-between-cloud-apis).
 
 A Cloud API handler declares the variables and secrets it reads on an `environment` instance member beside `inputSchema` and `permissions`, using `WaldeEnv.variable()` and `WaldeEnv.secret()` from `@walde.ai/sdk`:
 
@@ -1055,6 +1380,8 @@ walde env rotate-key --confirm --wait 60
 
 Until every required entry has a value, the tasks that declare it answer `misconfigured`. `walde push`, `walde deploy status`, and `walde deploy restore` warn with each entry and the tasks that need it; the deploy itself succeeds. A required entry the push adds has no value when its deploy ends, because `walde env set` accepts a name only once a deploy declares it: `walde push` lists such entries before it deploys, and a value set while the deploy runs reaches the tasks before the deploy completes.
 
-Secrets cannot be passed as positional command-line arguments; `walde env set` opens a hidden prompt or reads from `--from-stdin`. Saved values are propagated automatically to every Cloud API Lambda of the stage (subject to AWS Lambda's 4 KB aggregate environment limit, with a 4,000-byte save ceiling).
+Secrets cannot be passed as positional command-line arguments; `walde env set` opens a hidden prompt or reads from `--from-stdin`. Saved values are propagated automatically to the tasks that declare them. Each task has AWS Lambda's 4 KB environment limit for the entries it declares, with a 4,000-byte save ceiling.
+
+A task receives only the variables and secrets it declares. A shared helper that reads an entry needs the declaration in every task that calls it; otherwise the read finds nothing and the task's log shows `Undeclared environment entry read`. `walde push` lists the reads it finds in your code that the reading task does not declare, with file and line. Until you declare them, those tasks keep receiving every variable and secret of the site; a later release stops that.
 
 For local development, place values in `dev/cloud/.env.local` (one `NAME=value` per line, `#` comments and matching quotes stripped, no variable expansion). `walde init` adds `dev/cloud/.env.local` to `.gitignore`, and `walde dev` loads it without touching `process.env` and warns if the file is not git-ignored, readable by group/others, or tracked by git.
