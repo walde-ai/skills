@@ -94,9 +94,10 @@ walde/
 ├── building.md        # Building and deploying: the workspace, the CLI loop
 ├── about.md           # Conceptual reference: projects, sites, stages, formats, capabilities
 ├── getting-started.md # Zero to a deployed project: project create, init, the dev loop, push
-├── cli.md             # The command reference for builder workflows
+├── cli.md             # The command reference for builder workflows, cases included
 ├── frontend.md        # The Vue UI structure and the SDK read path
 ├── admin.md           # The admin SDK for scripts: sites, content, assets, cloud push, configuration, usage, billing
-├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, file stores, feeds, charts of accounts
+├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, file stores, feeds, charts of accounts, workflows, cases and their categories, connectors
+├── agents.md          # Agents of a project: tools, skills, agents, profiles, agent steps of a workflow
 └── content.md         # The content model: formats, publishing, consumption
 ```

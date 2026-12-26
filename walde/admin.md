@@ -149,6 +149,23 @@ const one = (await admin.site({ id: siteId }).deploy({ deployId: deploys[0].depl
 
 `list` takes a `limit` from 1 to 50 and answers the newest deploys first; each row's `state` is `pending`, `completed`, `refused`, or `failed`, with `requestedAt`, `finishedAt`, and the failure's `stage`, `reason`, and `message`. `status` answers the same fields, or the state `unconfirmed` on a platform version that cannot report them. `renderCloudDeployChanges` is exported from `@walde.ai/sdk`.
 
+A version of a task or an agent that does harm can be kept from the steps of [workflows](backend.md#stopping-a-version-that-does-harm). The runs that reach it are paused, and `cases()` finds and continues them:
+
+```typescript
+const site = admin.site({ id: siteId });
+const version = { kind: 'task', name: 'create-order', version: 7 } as const;
+await site.cloud().versions().block({ ...version, reason: 'Creates each order twice' }).resolve();
+
+let cursor = '';
+do {
+  const page = (await site.cases().releaseBlocked({ version, mode: 'move', cursor }).resolve()).unwrap();
+  page.items.forEach((run) => console.log(run.case.reference, run.outcome, run.message));
+  cursor = page.nextCursor;
+} while (cursor !== '');
+```
+
+`versions()` also has `list({ name, blocked: true })`, whose items hold the `state` of a version and its `block`, and `unblock(version)`. `cases().blocked({ version })` lists the paused runs. `releaseBlocked` takes the mode `move`, to the current version of the workflow, or `resume`, which works after an `unblock`. Each run answers `moved`, `resumed`, or `held` with a `code` and a `message`; one that somebody else is changing is left out. Blocking is in the Node entry of the SDK alone.
+
 ## Deploy history
 
 Every deployment of a project stage is recorded: a push to `main`, which resets every stage branch to it, the project's first deploy, and a restore. These chains read that history and deploy any recorded commit to any stage, as `walde deploy` does:
@@ -200,6 +217,14 @@ const feeds = (await admin.site({ id: siteId }).feeds().list().resolve()).unwrap
 ```
 
 `mode` is `public`, `optional`, or `required`, and `authorize` is `none`, `any-params`, or `method`. The admin SDK publishes no message and listens to none.
+
+`admin.site({ id }).agents().list()` answers the agents of the site that people can talk with. It is gated by the `dev.agents.list` permission, and empty where such conversations are not available yet:
+
+```typescript
+const agents = (await admin.site({ id: siteId }).agents().list().resolve()).unwrap();   // [{ profile: 'support-chat', name: 'Support', description: 'Answers questions about orders.', handle: 'support', requiredValues: [] }]
+```
+
+An agent with `requiredValues` can be started only by code that gives those values.
 
 The chart of accounts chain manages the accounts of one book, with the same results and `WaldeChartError` reasons as a handler (see `backend.md`, "Ledgers and charts of accounts"). It is gated by the `dev.chart.read` and `dev.chart.manage` permissions and returns properties as stored:
 
@@ -265,6 +290,52 @@ await env.variable('SHIPPING_REGION').delete().resolve();
 ```
 
 Saved values reach every Cloud API Lambda of the site on their own; `ready` waits until they have. `propagate()` pushes the current values again, and `rotateKey()` rotates the key that encrypts the site's secrets. Secret values are never returned by a read.
+
+## Cases
+
+Every run of a [workflow](backend.md#workflows) belongs to a case. `cases()` starts runs and finds cases, and `case(...)` works on one, by its number or its id. For a look by hand, the CLI has the [`walde case` commands](cli.md#cases).
+
+```typescript
+const cases = admin.site({ id: siteId }).cases();
+const started = (await cases.startExecution({ workflow: 'handle-request', state: { message: 'My order arrived broken' } }).resolve()).unwrap();
+
+let cursor = '';
+do {
+  const page = (await cases.list({ status: ['escalated', 'pending'], category: 'orders/', cursor }).resolve()).unwrap();
+  page.items.forEach((entry) => console.log(entry.reference, entry.title, entry.status));
+  cursor = page.nextCursor;
+} while (cursor !== '');
+
+const one = admin.site({ id: siteId }).case({ reference: started.case.reference });
+await one.take().resolve();
+await one.comment({ text: 'Called the customer', kind: 'decision' }).resolve();
+await one.resolveAs({ resolution: 'completed', note: 'Refunded' }).resolve();
+```
+
+| Chain | What it does |
+|---|---|
+| `cases()` | `startExecution(...)`, `list(filters)`, `categories()`, `people()`, `workflows()`, `blocked({ version })`, `releaseBlocked({ version, mode })`, `deleteCustomer({ requester })`, `customerDeletion({ id })` |
+| `case(...)` to read | `get()`, `events(...)`, `request()`, `files()`, `openFile({ id })`, `downloadFile({ id, destPath })`, `getLatestState()` |
+| `case(...).execution()` | The latest run, or another by `{ id }`: `get()`, `attempts()`, `payload({ attemptId, part })`, `transitions()` |
+| `case(...)` to change | `take()`, `assign({ user })`, `setStatus(...)`, `resolveAs(...)`, `reopen({ reason })`, `setTitle(...)`, `setCategory(...)`, `setTag(...)`, `removeTag(...)`, `edit([...])` |
+| `case(...)` to delete it | `delete()` |
+| `case(...)` to steer its run | `pauseExecution({ reason })`, `resumeExecution()`, `cancelExecution()`, `restoreExecution({ attemptId, latestSeq })`, `moveExecution({ latestSeq, resume })` |
+| `case(...)` to add | `comment(...)`, `retractComment(...)`, `attachFile({ path })`, `startExecution(...)` for another run |
+
+- **Lists.** The filters are `status`, `category`, `tags`, `workflow`, `assignee` (`'me'` or a user), and `requester`, and all that you give must match. A category that ends in `/` finds everything below it. A page can be short or empty and still have a `nextCursor`, so go on until it is `''`.
+- **Following a case.** `events()` answers a `followCursor`. Send it back as `cursor` every few seconds, and drop the events whose id you have, because the last minute is repeated.
+- **Files.** `downloadFile` saves a file at a path of your choice and never over an existing file. Do not build the path from the name of the file, because a stranger can have chosen it.
+- **Starting safely.** Each `startExecution` makes a new `requestId`. Pass your own when the script can run again for the same request, and the second start answers the first run with `repeated: true`.
+- **Steering a run.** `get()` of an execution answers `operations`: which of `pause`, `resume`, `cancel`, `restore`, and `move` the run takes now. A pause lets the step in progress finish and holds the run at the next one. A cancel ends the run at once and resolves the case as `cancelled`; to choose another outcome, call `resolveAs` instead, which cancels the run too. A restore takes the latest run back to before the step of an attempt, and this step and all later ones run again. Orders, messages, and other effects are not undone, and the steps get a new `event.id`. After a cancel or a restore, a container can work on for up to two minutes, and a function until it returns, also beside the restored step.
+- **Acting on what a person saw.** `get()` of an execution also answers `latestSeq`, the number of the run's last event. Pass the one that you showed to a person to `restoreExecution`: when the run has changed since, or the request arrives a second time, nothing happens and the reason is `busy`. Read the run again and ask again, because the same number is refused each time. Without `latestSeq`, a repeated request can restore the run twice, with a second order or payment. `resolveAs` takes `activeExecutionId`, the id of the run that was active when you showed the case, or `null` when none was. When another run is active by then, it is not cancelled, and the reason is `execution-active`.
+- **Moving a run.** `moveExecution` takes a paused run to the current version of its workflow, and `resume` says whether it goes on there. Pass the `latestSeq` that `execution().get()` answered when you looked at the run: if the run has changed since, the answer is `busy`, and you look again before you decide. A step whose retry was ahead, or a list with finished items, starts again from the beginning, so its effects can happen twice.
+- **Deleting.** `delete()` takes a resolved case and answers its `id` and `reference`. Nobody finds the case from then on, and nothing brings it back. Its runs, comments, and files are removed within about two hours. On any other case it answers `not-resolved`.
+- **Deleting a customer's data.** `cases().deleteCustomer({ requester })` deletes every case that one person has opened on the site, in any status, and cancels their active runs first. Nothing brings the cases back. It answers an `id` at once and goes on for about two hours; `cases().customerDeletion({ id })` answers `state`, `found`, and `deleted` for 12 months after the end, without saying whose cases they were.
+  - `requester` is a user, or `{ external: '<identifier>' }` with the exact identifier that the start gave: `Anna@example.com` and `anna@example.com` are two people. Look first with `list({ requester })`.
+  - It finds a case by who opened it and by nothing else. A person can also be named in the case of somebody else, in a comment, a file, or a tag: search for those cases and delete them one by one. Chats with an agent belong to no case and are not deleted.
+- **Who may.** A member reads cases, comments, and takes back their own comments. Everything else needs a root user.
+
+A refusal is a `WaldeCaseError` with a `reason`, such as `already-resolved` or `execution-active`. Read the case again after one of these, because somebody else changed it. Only `busy` is worth an immediate second try, and not after a `restoreExecution` or a `moveExecution` with `latestSeq`. An operation on a run answers a `WaldeWorkflowError`: `run-ended`, `already-paused`, `not-paused`, `run-active` when a restore needs a pause or a cancel first, `not-latest` when the case has a newer run, `version-deleted` when the code of that version is gone, or `busy` when the run has changed since the `latestSeq` that you passed, or others keep changing it. A move can also answer `step-in-progress`, `already-current`, `retired`, `upgrade-failed` when the state does not fit the newer version, `upgrade-unavailable` when your `upgrade` could not be reached, which is worth another try, or `definition-unreadable`. The versions answer `version-not-found`, `version-not-run-by-steps`, `version-already-blocked`, `version-not-blocked`, `invalid-reason`, and `version-blocked` for a `resume` while the block stands. `startExecution` can also answer one: `not-found`, `retired`, `outdated-sdk` when the project must update `@walde.ai/sdk` and push again, `invalid-state` with the `issues` of the state, `state-too-large`, `request-reused`, or `too-many-starts`, which passes after a minute.
 
 ## Usage
 

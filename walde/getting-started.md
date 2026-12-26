@@ -77,6 +77,35 @@ bypass: (request) => (isLocalCommandRoute(request.url) ? false : undefined),
 
 The notification relay is mocked locally: the server injects a stand-in configuration for `this.context.cloud` / `MakeWaldeCloud()`, and every notification a task pushes is logged (op, target, title, body) to the `[api]` console stream instead of emailed, so the success path of the contact-form pattern is testable in local development. A failed check prints its findings and stops before any server starts. Press `Ctrl+C` to stop the session; `cli.md` lists the warnings the command prints before starting.
 
+### Try a workflow locally
+
+`walde dev` runs the [workflows](backend.md#workflows) of the project with the rules of the platform, without a login and without a deployed site. Keep it running and use a second terminal. A coding agent does the same before it pushes a workflow.
+
+```console
+$ walde workflow start handle-customer-request --local --state '{"message":"My parcel arrived damaged"}'
+✓ Started handle-customer-request
+  Case: #8 (01KD5T7Q2M8Z4V6N3X9R1C0WBH)
+  Run:  01KD5T7Q2N5K7J9M1P3R5T7V9X
+```
+
+The terminal of `walde dev` shows what happens to the run, and the command for everything that waits:
+
+```text
+[workflow] #8 handle-customer-request  classify succeeded in 412 ms
+[workflow] #8 handle-customer-request  coolDown waits until 25 Dec 2026, 10:14
+             Skip the wait: walde workflow skip 8
+[workflow] #8 handle-customer-request  approve asks anna@example.com: Refund 40 EUR for order 7731?
+             Answer it: walde workflow answer 8 "Approve"   (choices: Approve, Refuse)
+```
+
+1. **End a wait** with `walde workflow skip 8`. For a callback, send the printed `curl` command with the answer of the other system.
+2. **Answer a question** with `walde workflow answer 8 "Approve"`. No message is sent to anybody.
+3. **Look at the case** with `walde case show 8 --local`, `walde case events 8 --local`, and `walde case step 8 classify --local`. All commands of `walde case` take `--local`.
+4. **Edit the code** while a run is under way. The server restarts, and a step that was working starts again with the new code.
+5. **Start over** by stopping `walde dev` and deleting `dev/cloud/.walde/cases`, or the folder of one case in it.
+
+[How local runs differ](backend.md#how-local-runs-differ-from-a-deployed-site) lists what a local run cannot show.
+
 ## 6. Build and deploy
 
 ```bash

@@ -1,6 +1,6 @@
 # Building on Walde
 
-Walde keeps content separated from the frontend: a headless CMS stores the content, static site hosting serves the frontend you write, and the Walde SDK queries the CMS from your code. You work in a local workspace, drive it with the `walde` CLI, and deploy it to a live site with a single command. The platform's scope reaches past the static site — a project can carry a full backend with a database, user authentication, external integrations, scheduled tasks, running containers, events, and AI agents — and `backend.md` states exactly which parts you build in the workspace and which the Walde team delivers.
+Walde keeps content separated from the frontend: a headless CMS stores the content, static site hosting serves the frontend you write, and the Walde SDK queries the CMS from your code. You work in a local workspace, drive it with the `walde` CLI, and deploy it to a live site with a single command. The platform's scope reaches past the static site — a project can carry a full backend with a database, user authentication, external integrations, scheduled tasks, running containers, events, and AI agents — and `backend.md` states exactly which parts you build in the workspace and which the Walde team delivers. `agents.md` covers the agents you write yourself.
 
 ## Prerequisites
 
@@ -22,6 +22,11 @@ Every Walde project is a workspace with this shape:
             ├── tasks/      # one WaldeTask / WaldeApi per file (legacy apis/ also supported)
             ├── contracts/  # zod schemas and inferred types
             ├── stores/     # one WaldeStore per file
+            ├── workflows/  # one WaldeWorkflow per file
+            ├── tools/      # one WaldeTool per file, what an agent can do
+            ├── skills/     # one WaldeSkill per file, with its SKILL.md in a folder
+            ├── agents/     # one WaldeAgent or WaldeAgentProfile per file
+            ├── steps/      # one WaldeAgentStep or WaldeCallbackStep per file, for the workflows
             ├── domain/     # your business logic
             └── infra/      # infrastructure adapters
 ```
