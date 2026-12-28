@@ -2,7 +2,7 @@
 
 An agent acts through tools. A tool is a class in your workspace with a typed input, a typed output, and a handler that runs your code: read an order, book a slot, record a complaint. The model decides when to call it, from its description and its input schema.
 
-**An agent runs as a step of a workflow.** This version of Walde offers no chat with it yet: the push checks and publishes a profile with `chat`, and nobody can open the chat. To see an agent work, [give it a step](#give-an-agent-a-step-of-a-workflow) and [start the workflow](backend.md#what-starts-a-workflow). On your machine you have `walde tool run`, the unit tests, and `walde agent check`.
+**An agent works in two ways.** It runs as a [step of a workflow](#give-an-agent-a-step-of-a-workflow), and the users of your business talk with it when its profile has a [`chat`](#give-it-a-model-and-a-container). A visitor of a site cannot talk with it. To see an agent work, push it and open the chat in the hub, or [start the workflow](backend.md#what-starts-a-workflow). On your machine you have `walde tool run`, the unit tests, and `walde agent check`.
 
 ## Write a tool
 
@@ -169,7 +169,7 @@ Read an order before you say anything about it. Never promise a delivery date.`;
 
 - `instructions` has 1 to 100,000 characters. Walde adds what the platform needs, so do not explain how to send a message or how to use tools in general.
 - `tools` and `skills` are optional. List each tool once: a tool that one of the agent's skills has is already there.
-- `connectors` lists the tools of external services the agent may call, such as a refund at a payment provider: see [Connectors](backend.md#connectors).
+- `connectors` lists the tools of external services the agent may call, such as a refund at a payment provider: see [Connectors](backend.md#connectors). An agent with connectors works in a chat only: a push that uses it in a step of a workflow is refused for now.
 - An agent has no `permissions`. It may do what its tools may do, those of its skills included, so give a tool only the grants it needs.
 
 ## Give it a model and a container
@@ -191,7 +191,7 @@ export class SupportChat extends WaldeAgentProfile {
 
 `walde agent profile create` writes it: pass the profile's name, the agent, the model, and `--chat-name` with `--chat-description` to offer it as a chat. See `walde agent profile create --help`.
 
-- With `chat`, the agent is offered to people as a chat. The name has 1 to 40 characters and the description 1 to 200. The handle on WhatsApp and Telegram comes from the name: `Order support` is `@order-support`. Two chats of a project cannot share a handle.
+- With `chat`, the agent is offered to the users of your business as a chat, in the Inbox of the hub and on a linked phone. The name has 1 to 40 characters and the description 1 to 200. The handle on WhatsApp and Telegram comes from the name: `Order support` is `@order-support`. Two chats of a project cannot share a handle.
 - Without `chat`, the profile is for [the steps of a workflow](#give-an-agent-a-step-of-a-workflow).
 - One agent can have several profiles, for example a stronger model for one kind of work.
 
@@ -254,7 +254,7 @@ A workflow places it as any other step, with `classify: WaldeStep.of(Classify)`.
 | `agent` | yes | A profile, not an agent. It needs no `chat` |
 | `goal` | yes | 1 to 20,000 characters: what the agent has to reach |
 | `tools` | no | Tools for this step alone, added to the agent's. A tool the agent already has is refused |
-| `connectors` | no | [Tools of connectors](backend.md#allowing-a-tool) for this step alone. This version of Walde refuses a push with such a step |
+| `connectors` | no | [Tools of connectors](backend.md#allowing-a-tool) for this step alone. For now, Walde refuses a push with a step whose agent has connectors, its own or the step's |
 
 The file name has at most 49 characters. The agent works alone: nobody answers its questions, and its first message is the goal and the input as JSON.
 
@@ -321,7 +321,7 @@ Leave one note that lists them. Leave none when every order is on time.`;
 - `walde agent check` shows the recipient beside the tool: `leave_note   own list  to the root user`.
 - A push with a CLI from before this tool is refused and asks you to update the CLI.
 
-Use a note when nobody has to answer. When the agent needs an answer to go on, give it a person to talk with. When the reason only matters to somebody who opens the case, a comment on the case is enough.
+Use a note when nobody has to answer. When the workflow needs an answer to go on, use a [human step](backend.md#a-step-that-asks-a-person). When the reason only matters to somebody who opens the case, a comment on the case is enough.
 
 ## Check an agent before you push
 

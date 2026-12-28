@@ -239,8 +239,7 @@ for (const skill of skillFolders) {
 // Rule 8 — the estimate skill's copy carries no internal role
 //          vocabulary: no agent job titles, no PM abbreviation, no
 //          Brief as a document type. Freshly onboarded users know
-//          none of these concepts, and the 2026-11-17 gamma gameday
-//          caught the bot's self-description naming them. Lowercase
+//          none of these concepts. Lowercase
 //          "brief" (the adjective) stays legal, and the platform
 //          skill teaches this vocabulary legitimately — so the rule
 //          is scoped to the estimate skill folder alone.

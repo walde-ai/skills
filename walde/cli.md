@@ -26,7 +26,7 @@ When the account did not ask for a new password, the command prints `No password
 
 `walde project list` prints every project the account can access, with ID, name, state, and stages.
 
-`walde project delete <project-id> [--confirm]` deletes a project and its resources, asking for confirmation unless `--confirm` is passed.
+`walde project delete <project-id> [--confirm]` deletes a project, its resources, and its change and deployment history, asking for confirmation unless `--confirm` is passed. While a deployment of the project is in progress the command deletes nothing and exits with 1; run it again once the deployment has ended.
 
 ## Workspace management
 
@@ -107,7 +107,7 @@ Once the platform has applied the cloud code, the push prints what the deploy ch
 $ walde push
 ✓ Building UI... (18.204s)
 ✓ Pushing cloud code... (21.407s)
-  Cloud code deploy 4ewrx3mq8jyzfllaexuaw-deploy-1797374640113 completed: 4 tasks deployed · 1 store created
+  Cloud code deploy k3v9q2m7xw1p0zr8t4yb-deploy-1797374640113 completed: 4 tasks deployed · 1 store created
 ✓ Pushing UI... (9.516s)
 ✓ Invalidating cache... (1.002s)
 ```
@@ -116,7 +116,7 @@ When the project has [workflows](backend.md#workflows), the counts say how many 
 
 ```text
 ✓ Pushing cloud code... (31.204s)
-  Cloud code deploy 4ewrx3mq8jyzfllaexuaw-deploy-1798020640113 completed: 3 tasks deployed · 1 workflow published
+  Cloud code deploy k3v9q2m7xw1p0zr8t4yb-deploy-1798020640113 completed: 3 tasks deployed · 1 workflow published
   Published handle-customer-request@1
   New task versions: classify-request@1, create-order@1, reply@1
 ```
@@ -146,7 +146,7 @@ A workflow with a mistake stops the push before anything is sent, and the comman
 ```text
 $ walde cloud push
 ✗ Pushing cloud code... The platform refused the cloud code deploy, so nothing in this push was applied. [store/protected-removal] Store "notes" has termination protection enabled and cannot be removed by a push. ...
-  Read this deploy again with: walde cloud deploy status 4ewrx3mq8jyzfllaexuaw-deploy-1797374461832
+  Read this deploy again with: walde cloud deploy status k3v9q2m7xw1p0zr8t4yb-deploy-1797374461832
 ```
 
 The refusal reasons are a protected store or user pool removed (`store/protected-removal`, `user-pool/protected-removal`; turn protection off, push, then remove the file and push again), a changed partition key, a changed or newly required user pool attribute, a name that collides with a resource the platform did not create, and `deploy/busy`: deploys of one site run one at a time, and a push made while another deploy runs waits for it, but one still running after two minutes refuses the push; push again. `workflow/cli-outdated` means that the site has workflows and your `walde`, or the `@walde.ai/sdk` in `dev/cloud`, is too old to publish them: update both and push again. `workflow/version-class-required`, `workflow/version-class-changed`, and `workflow/version-class-removed` mean that runs in progress could not follow a workflow to its new version, and the message says what to add ([changing a workflow](backend.md#changing-a-workflow-while-runs-are-in-progress)). A deploy that fails, or reports no outcome within twenty minutes, also exits 1. One that fails with `deploy/out-of-time` took longer than the platform allows; what it applied stays in place, so push again and it continues from there. On a platform version that cannot report the outcome, the push succeeds with a warning that it cannot confirm the cloud code was applied; check the site if it does not change.
@@ -155,9 +155,9 @@ The refusal reasons are a protected store or user pool removed (`store/protected
 
 ```text
 $ walde cloud deploy status
-Site: Bonanno Rappresentanze (prod)
+Site: Borvano Confezionature (prod)
 
-Deploy     4ewrx3mq8jyzfllaexuaw-deploy-1797374461832
+Deploy     k3v9q2m7xw1p0zr8t4yb-deploy-1797374461832
 State      Refused
 Requested  2026-12-16 09:41:03 UTC
 Finished   2026-12-16 09:41:06 UTC
@@ -228,7 +228,7 @@ A project's `main` branch is the trunk: every push to `main` resets every stage 
 
 ```text
 $ walde deploy list
-Project: Bonanno Rappresentanze
+Project: Borvano Confezionature
 
 COMMIT    MESSAGE                      STAGING          PROD
 9f3c2a1   Add pricing page hero        16 Dec 10:32 *   —
@@ -766,9 +766,9 @@ Publishing locale: it-it (the site's primary language)
 `walde content push-custom <file> --locale <code>` publishes one post of a custom format from a JSON document with the members `formatId`, `key`, `name`, and `fields` (an object keyed by field identifier). `--locale` is required here. Field values follow their type: strings for `string`, `text`, `markdown`, `date` (`YYYY-MM-DD`), and `select`; a number for `number`; the `assets/...` key for `image` and `file`; a content ID (or `''`) for `reference`; an array of content IDs for `referenceList`. An omitted field takes its default. The CLI checks the document's shape before any network call; the platform's rejections (an unknown field, a value outside the options, a reference to missing content) print as `✗ Error: ...` with exit code 1.
 
 ```text
-$ walde content push-custom ./catalogo-vb-2026.json --locale it-it
+$ walde content push-custom ./catalogo-vq-2026.json --locale it-it
 Publishing locale: it-it (--locale)
-✓ Published content 'catalogo/vb-electric/listino-1-2026' (id: 0jxfjz4zljxzqfdl4wtt8)
+✓ Published content 'catalogo/vq-electric/listino-1-2026' (id: 0jxfjz4zljxzqfdl4wtt8)
 ```
 
 `walde content delete <contentId>` soft-deletes a post: it leaves the site and every listing, and its versions are kept. `walde content restore <contentId>` publishes it again with the latest version of every locale. Both accept `--site-id`, `--target`, and `--no-cache-invalidation`.
@@ -821,10 +821,10 @@ A brief is the living specification of a change to a project. It moves through t
 `walde github connect [--create <name> | --repo <owner/name>] [--branch <name>] [--public] [--account <login>]` installs the App when needed (it prints the install URL and waits), then creates a private repository (`--public` for a public one) or connects an existing one, on a new branch (default `walde`), and runs the first sync. Without `--create` or `--repo` it asks; without a terminal one of them is required. With several installations, `--account` picks one. Creating a repository on a personal account also asks once for the user's GitHub authorization.
 
 ```text
-$ walde github connect --create bonanno-site
-Creating acme/bonanno-site… done
+$ walde github connect --create borvano-site
+Creating acme/borvano-site… done
 Syncing main → walde… done
-Connected  https://github.com/acme/bonanno-site
+Connected  https://github.com/acme/borvano-site
 ```
 
 `walde github status [--json]` prints the repository, the branch and the state (`synced`, `syncing`, or `needs attention`) with the next step: the pull request to resolve on a conflict, the App's settings to reconnect after lost access, or `walde github sync` to retry after failures. `--json` prints the connection, `null` when not connected.

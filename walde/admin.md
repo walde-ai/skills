@@ -28,7 +28,7 @@ const credentialsProvider: CredentialsProvider = {
 const admin = MakeWaldeAdmin({ credentialsProvider });
 ```
 
-Every other field is optional. Without them the client reaches the same environment the CLI reaches without `--stage`: values come, in order, from the arguments, from a `walde.json` found walking up from the current directory, from `~/.walde/walde.json`, and from the SDK's built-in defaults. Pass `stage: 'beta'` to read `walde.beta.json` files instead, or pass `endpoint`, `wsEndpoint`, `clientId`, and `region` explicitly.
+Every other field is optional. Without them the client reaches the same environment the CLI reaches without `--stage`: values come, in order, from the arguments, from a `walde.json` found walking up from the current directory, from `~/.walde/walde.json`, and from the SDK's built-in defaults. Pass `stage: 'staging'` to read `walde.staging.json` files instead, or pass `endpoint`, `wsEndpoint`, `clientId`, and `region` explicitly.
 
 The client refreshes the ID token on its own whenever it has five minutes or less left, through the refresh token, and hands the new tokens to `save`. `admin.credentials().get()` resolves to the current (refreshed if needed) `Credentials`, `admin.credentials().getToken()` to the ID token alone, and `admin.credentials().refresh()` forces a refresh. Never log in on behalf of the user: they run `walde login` themselves.
 
@@ -357,7 +357,7 @@ const repos = (await github.installation({ installationId: installation.installa
 const project = admin.project({ id: projectId }).github();
 const connection = (await project.connect({
   installationId: installation.installationId,
-  repository: { create: { name: 'bonanno-site', private: true } },        // or { existing: 'acme/site' }
+  repository: { create: { name: 'borvano-site', private: true } },        // or { existing: 'acme/site' }
   branch: 'walde',
 }).resolve()).unwrap();                                                    // state 'syncing'
 (await project.get().resolve()).unwrap();      // state, repository, branch, lastSync, conflict; null when not connected

@@ -41,7 +41,7 @@ To publish a custom-format post by key instead of by id — a repeated key super
 
 ```typescript
 await admin.site({ id: siteId }).setCustomContent({
-  formatId: catalogo.id, key: 'catalogo/vb-electric/listino-1-2026', name: 'Listino 1/2026', locale: 'it-it',
+  formatId: catalogo.id, key: 'catalogo/vq-electric/listino-1-2026', name: 'Listino 1/2026', locale: 'it-it',
   fields: { brand: '1fwsl7uqtdo8wukfvwfyh', tags: [], title: 'Listino 1/2026' },
 }).resolve();
 ```
@@ -63,7 +63,7 @@ A custom-format value follows its field type: a string for `string`, `text`, `ma
 A reference needs no format definition to read: its data is the post's id, so resolve it with one fetch by id, and compute "children of" a post from the manifest, whose entries carry each post's `formatId` and `references`:
 
 ```typescript
-const catalogue = (await walde.contents().key('catalogo/vb-electric/listino-1-2026').locale('it-it').resolve()).unwrap();
+const catalogue = (await walde.contents().key('catalogo/vq-electric/listino-1-2026').locale('it-it').resolve()).unwrap();
 const brandId = catalogue.parts.brand.data; // a content id
 const brandPage = (await walde.contents().id(brandId).locale('it-it').resolve()).unwrap();
 const manifest = (await walde.manifest().resolve()).unwrap();

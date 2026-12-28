@@ -8,7 +8,7 @@ Be explicit about which side of this scope a feature falls on when you plan or s
 
 The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address, and feeds, which change a page while a visitor has it open. Build these directly and feature-complete; no one else is involved.
 
-Agents have a file of their own, [agents.md](agents.md): you write their tools, instructions, and models in the workspace, and `walde push` deploys them. An agent works as a [step of a workflow](agents.md#give-an-agent-a-step-of-a-workflow). This version of Walde offers no chat with it yet, so an agent that people must talk to today is delivered by the Walde team.
+Agents have a file of their own, [agents.md](agents.md): you write their tools, instructions, and models in the workspace, and `walde push` deploys them. An agent works as a [step of a workflow](agents.md#give-an-agent-a-step-of-a-workflow), and the users of your business can talk with one that has a [`chat`](agents.md#give-it-a-model-and-a-container). An agent that talks with the visitors of a site is delivered by the Walde team.
 
 Beyond the native surface, Walde supports payments, independent running containers, storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
 
@@ -450,9 +450,9 @@ export class HandleRequestWorkflow extends WaldeWorkflow<RequestState> {
 }
 ```
 
-- **`triggers`** takes the [schedules](#scheduled-tasks) and [events](#application-events-and-event-driven-tasks) of tasks, at most ten. What arrives, the payload of the event or the `withInput` of the schedule, fills the fields of the state with the same names. Other fields of it are left out, and defaults of the state apply. The push refuses a trigger that cannot give the state a field it requires.
+- **`triggers`** takes the [schedules](#scheduled-tasks) and [events](#event-driven-tasks) of tasks, at most ten. What arrives, the payload of the event or the `withInput` of the schedule, fills the fields of the state with the same names. Other fields of it are left out, and defaults of the state apply. The push refuses a trigger that cannot give the state a field it requires.
 - **`WaldeTrigger.whatsapp('order')`** starts a run when a user of the account sends Walde the WhatsApp message `/order`, with text, photos or documents beside it. It gives the state the fields `message` (the text without the command), `files` (each with `id`, `name` and `contentType`), `sender`, `senderName`, `sentAt` (when they sent the message with the command, to the second), `command` and `channel`, of which you declare those you need. The sender is the requester unless `opening` names another one, and gets the number of the case and of its files as an answer.
-- **`WaldeTrigger.conversation('order-by-chat', { title, description, input, timeZone, confirm })`** lets Walde's own agent start a run for a user of the account who asks for it in their own words on WhatsApp or Telegram, such as "three Margherita for tonight at 8". The agent compares the request with `description`, fills in the fields of `input`, a Zod object, and asks for what is missing. The state gets these fields, and those of `message`, `files`, `sender`, `senderName`, `sentAt` and `channel` that you declare. A workflow has at most one trigger of this kind.
+- **`WaldeTrigger.conversation('order-by-chat', { title, description, input, timeZone, confirm })`** lets Walde's own agent start a run for a user of the account who asks for it in their own words on WhatsApp or Telegram, such as "three Margherita for tonight at 8". The agent compares the request with `description`, fills in the fields of `input`, a Zod object, and asks for what is missing. The state gets these fields, and those of `message`, `files`, `sender`, `senderName`, `sentAt` and `channel` that you declare. Walde fills those in itself, so `input` cannot have a field with one of their names. A workflow has at most one trigger of this kind.
 - **Say in `description` also what the workflow does not do**, such as "Not for a table in the restaurant". The agent has nothing else to choose by. "Not for changing an order that was already placed" belongs only into a workflow whose steps have no `.repeatOnChange()`.
 - **Mark the steps that may run again with `.repeatOnChange()`**, such as `price: WaldeStep.of(PriceOrder).repeatOnChange()`. A person who writes "make it three" after the start then changes the running request: the case keeps its number, and the run begins again at its first step with the new values. That works until the first step without the mark starts, and never when the first step of the workflow has none. Leave the mark out for a step that orders, pays or sends. A marked wait before that step, `lastCall: WaldeStep.wait('3m').repeatOnChange()`, gives the person time for a correction. The files of a request cannot change. The push refuses a mark that has no effect.
 - **Give each field of `input` a `.describe(...)`**, which the agent reads, and a title with `.meta({ title: 'Order number' })`, which the person reads in the question. Put a default that the person should see into `input`: the question does not show the defaults of the state.
@@ -567,7 +567,7 @@ WaldeTransition.from(steps.checkStock).to(steps.createOrder),
 - **An item that fails for good ends the loop.** `.retry` and `.timeout` apply to one item. After the last attempt the items behind it do not run, and the step takes its row for a failure. To go on past an item, return the problem as a result, as `available: false` does, and collect it.
 - **Coming back to a loop runs every item again and adds to the same list.** Let a step in between return the list as `[]` when the results of the first visit no longer count. Use `this.context.event.id` against work that is done twice: it is another one for each item and each visit.
 - **A list has at most 1,000 items.** With more, the step fails with `too-many-items` before the first item runs. Every item costs credits and time as a step of its own, and a run holds 10,000 events at most, two for each attempt. For many small items, one task that handles the whole list is faster and cheaper.
-- **Tasks, APIs, and agent steps can loop.** An [agent step](agents.md#give-an-agent-a-step-of-a-workflow) starts a new run of its agent for each item, and each run costs credits. The push refuses an agent that talks with a person, a callback step, and a human step in `forEach`, and loops that follow each other in a circle without another step between them.
+- **Tasks, APIs, and agent steps can loop.** An [agent step](agents.md#give-an-agent-a-step-of-a-workflow) starts a new run of its agent for each item, and each run costs credits. The push refuses a callback step and a human step in `forEach`, and loops that follow each other in a circle without another step between them.
 
 ### A step that waits for another system
 
@@ -748,7 +748,6 @@ Choose by what the run waits for:
 | A time | `WaldeStep.wait` or `WaldeStep.waitUntil` |
 | Another system that can call an address | [A callback step](#a-step-that-waits-for-another-system) |
 | A decision or one answer of a person | [A human step](#a-step-that-asks-a-person) |
-| What a person says in a conversation | [An agent that talks with the person](agents.md#give-an-agent-a-step-of-a-workflow) |
 | Something you have to ask for again and again, up to a limit | A wait and a task in a circle, with a counter in the state and a condition that leaves it |
 | The same without a limit | A task with a [schedule trigger](#scheduled-tasks), because a run holds 10,000 events at most |
 
@@ -1115,7 +1114,7 @@ A client typed with more grants, or with more capabilities on a resource, is ass
 Each operation returns a future ending in `.resolve()` that yields a `Result` whose error side is a `WaldeError`. Inspect every `Result` and throw on an error outcome so the handler returns a failure envelope. Keys must be objects carrying the store's `partitionKey` as a non-empty string of at most 1,024 UTF-8 bytes; an invalid key throws `WaldeValidationError` when the future is created.
 
 - `put(document)` writes a plain-object document and replaces any existing document with the same key. The document must carry the partition key and your handler generates it (the SDK ships no key generator). Documents larger than 400 KB resolve to `WaldeValidationError`.
-- `get(key)` resolves to an `Option` of the current document type (`none` when absent).
+- `get(key)` resolves to an `Option` of the current document type (`none` when absent). It always answers the latest value, so a `get` right after a write sees that write. Two requests that read, change, and `put` the same document can still overwrite each other; use `update` with `add` or `when` there.
 - `delete(key)` is idempotent and succeeds even when the key does not exist.
 - `scan()` resolves to one page `{ items, nextCursor }`. Chain `.limit(n)` to cap the item count (a page also stops at 1 MB of items) and `.cursor(c)` to resume after a previous page. `nextCursor` is `''` on the last page. Scan order is unspecified and differs between deployed handlers and `walde dev`, so never rely on it.
 - `create(document)` writes only when no document has that key, resolving to `{ outcome: 'created' }` or `{ outcome: 'exists' }`.
@@ -1576,7 +1575,7 @@ import type { OpenCompanyInput } from '../contracts/open-company';
 
 export class OpenCompany extends WaldeApi {
   readonly inputSchema = OpenCompanyInputSchema;
-  readonly auth = WaldeAuth.pool(Members).group('accountants');
+  readonly auth = WaldeAuth.pool(Members).groups('accountants');
   readonly permissions = [ItalianGaap.grant().read().manage()];
 
   async handler(input: OpenCompanyInput) {
@@ -2083,7 +2082,7 @@ Under `walde dev`, `stripe listen --forward-to localhost:<port>/_walde/api/webho
 
 A connector is the code through which an [agent](agents.md) reaches one external service, such as a payment provider. It holds the service's credentials, its tools, and the instructions for using them. Each tool runs in a Lambda of its own, so the credentials never reach the agent or its container.
 
-**No agent calls a connector yet.** The push checks and deploys your connectors, and `invokeConnectorTool` runs their tools in a test. This version of Walde offers no chat with an agent, and a push with a workflow whose agent step has connectors is refused with `connectors/steps-not-released`. What this section says about a call holds from the release that allows them.
+**A step of a workflow cannot use connectors yet.** An agent calls them in a [chat](agents.md#give-it-a-model-and-a-container). A push with a workflow whose agent step has connectors is refused with `connectors/steps-not-released`, and what this section says about a step holds from the release that allows them. `invokeConnectorTool` runs the tools in a test.
 
 ### Declaring a connector
 
@@ -2206,7 +2205,8 @@ export class RefundOrder extends WaldeAgentStep<z.infer<typeof RefundOrderInput>
 - **The limit does not tell the model its value.** In a step the model reads the value because it is part of the input. A denied call names the parameter alone.
 - A push refuses a bound value that an agent step of the same workflow writes, because a model would then choose its own limit. Let a code step or a person write the field. `WaldeParam.bound('paymentId', { allowAgentValue: true })` accepts it.
 - **The push sees only what agent steps write.** It does not see a code step that copies the answer of an agent into another field, so check such a value in that code step.
-- A chat has no input, and cannot receive bound values yet. A push refuses an agent with a bound value that has a profile with a `chat`: allow the tool in a step, or write the value into the limit.
+- A chat has no input. The code that starts it gives the values by name, as `boundValues` of `chatNew`, signed in as a root user. All of them must be there. They hold for the whole chat and cannot be changed later.
+- Nobody can start such a chat by hand: the hub, WhatsApp and Telegram do not offer an agent that needs a bound value, and the push warns about it. A conversation that began before the agent needed the value ends with its current run: the next message is refused.
 
 ### When a step is tried again
 
