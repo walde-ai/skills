@@ -2082,7 +2082,7 @@ Under `walde dev`, `stripe listen --forward-to localhost:<port>/_walde/api/webho
 
 A connector is the code through which an [agent](agents.md) reaches one external service, such as a payment provider. It holds the service's credentials, its tools, and the instructions for using them. Each tool runs in a Lambda of its own, so the credentials never reach the agent or its container.
 
-**A step of a workflow cannot use connectors yet.** An agent calls them in a [chat](agents.md#give-it-a-model-and-a-container). A push with a workflow whose agent step has connectors is refused with `connectors/steps-not-released`, and what this section says about a step holds from the release that allows them. `invokeConnectorTool` runs the tools in a test.
+An agent calls connectors in a [chat](agents.md#give-it-a-model-and-a-container) and in a [step of a workflow](agents.md#give-an-agent-a-step-of-a-workflow). `invokeConnectorTool` runs the tools in a test.
 
 ### Declaring a connector
 

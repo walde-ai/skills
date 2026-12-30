@@ -41,7 +41,7 @@ export class GetOrder extends WaldeTool<GetOrderInput, GetOrderOutput> {
 }
 ```
 
-The model sees the tool under the file's name with underscores, here `get_order`. The names `message_user`, `terminate_task`, `skill`, and `leave_note`, and every name that starts with `case_`, are reserved.
+The model sees the tool under the file's name with underscores, here `get_order`. The names `message_user`, `terminate_task`, `skill`, `view_file`, `list_files`, and `leave_note`, and every name that starts with `case_`, are reserved.
 
 | Member | Required | What it holds |
 |---|---|---|
@@ -49,6 +49,7 @@ The model sees the tool under the file's name with underscores, here `get_order`
 | `inputSchema` | yes | The schema of an object. The model reads the `.describe()` text of every field |
 | `outputSchema` | yes | The schema of what the handler returns |
 | `permissions` | no | The grants on stores, file stores, charts, ledgers, and user pools, as on a task |
+| `needs` | no | What the model must be able to read for the tool to be of use: `[WaldeModel.IMAGES]`. Right for few tools, see [When the agent has to see images](#when-the-agent-has-to-see-images) |
 | `handler(input)` | yes | Your code. It receives the parsed input |
 
 A schema must be complete in JSON Schema, or the push refuses it: use `z.iso.datetime()` or `z.string()` for a date, not `z.date()`. The project needs zod 4.2.0 or later.
@@ -169,7 +170,7 @@ Read an order before you say anything about it. Never promise a delivery date.`;
 
 - `instructions` has 1 to 100,000 characters. Walde adds what the platform needs, so do not explain how to send a message or how to use tools in general.
 - `tools` and `skills` are optional. List each tool once: a tool that one of the agent's skills has is already there.
-- `connectors` lists the tools of external services the agent may call, such as a refund at a payment provider: see [Connectors](backend.md#connectors). An agent with connectors works in a chat only: a push that uses it in a step of a workflow is refused for now.
+- `connectors` lists the tools of external services the agent may call, such as a refund at a payment provider: see [Connectors](backend.md#connectors). They work in a chat and in a step of a workflow.
 - An agent has no `permissions`. It may do what its tools may do, those of its skills included, so give a tool only the grants it needs.
 
 ## Give it a model and a container
@@ -216,6 +217,39 @@ A user of your business whose WhatsApp or Telegram is linked to Walde can write 
 
 The push checks the model and, when the site does not offer it, lists the ones it does. Start with a strong model while you write the instructions and the tools: a mistake is then more likely yours than the model's. Once the agent does its work, try a smaller and cheaper model on the same questions, and keep it when the answers are as good. An agent that decides about money or reads long documents usually deserves the stronger one, and one that sorts or looks up a single fact rarely does.
 
+### When the agent has to see images
+
+The agent of a workflow step opens [the files of its case](#what-the-agent-can-do-with-its-case) on any model. One that reads no images is told where an image is and that it cannot see it. When the work cannot be done without seeing the images, list `WaldeFileView.images()` among the `tools` of the agent, a skill, or the step:
+
+```typescript
+// dev/cloud/src/agents/credit-book.ts
+import { WaldeAgent, WaldeFileView } from '@walde.ai/sdk';
+import { FindCustomer } from '../tools/find-customer';
+
+export class CreditBook extends WaldeAgent {
+  readonly instructions = 'You read the photo of the credit sheet and list each customer with the amount.';
+  readonly tools = [FindCustomer, WaldeFileView.images()];
+}
+```
+
+The push then refuses a profile whose model reads no images, and lists the models that do.
+
+- It adds no tool: an agent of a step has `view_file` and `list_files` without it.
+- An agent in a chat cannot open files, so leave it out there. Leave out `WaldeFileView.pdfs()` everywhere for now, because no agent opens a PDF yet.
+
+A tool of yours can have such a need too. It is rare, because a tool answers with text: one that reads a picture itself, for example through a service, works with every model and needs nothing. Declare it for a tool whose answer helps only a model that sees, such as one that finds the id of a photo in the case, for the agent to open:
+
+```typescript
+import { WaldeModel, WaldeTool } from '@walde.ai/sdk';
+
+export class FindSheetPhoto extends WaldeTool<FindSheetPhotoInput, FindSheetPhotoOutput> {
+  readonly needs = [WaldeModel.IMAGES];
+  // description, schemas, permissions and handler as in any tool
+}
+```
+
+An agent requires the tools it lists, so the push refuses a model that lacks the need. An agent that can work without the tool lists `FindSheetPhoto.optional()`: the push then succeeds with a warning, and the agent runs without the tool on such a model.
+
 ## Give an agent a step of a workflow
 
 Some steps of a [workflow](backend.md#workflows) need judgment, such as reading a message and saying what the customer wants. An agent step gives an agent a goal, the shape of the input, and the shape of the result. It is a class of its own in `dev/cloud/src/steps/`, one per file, named by the PascalCase form of the file name:
@@ -254,7 +288,7 @@ A workflow places it as any other step, with `classify: WaldeStep.of(Classify)`.
 | `agent` | yes | A profile, not an agent. It needs no `chat` |
 | `goal` | yes | 1 to 20,000 characters: what the agent has to reach |
 | `tools` | no | Tools for this step alone, added to the agent's. A tool the agent already has is refused |
-| `connectors` | no | [Tools of connectors](backend.md#allowing-a-tool) for this step alone. For now, Walde refuses a push with a step whose agent has connectors, its own or the step's |
+| `connectors` | no | [Tools of connectors](backend.md#allowing-a-tool) for this step alone, added to the agent's. A tool the agent already allows is refused |
 
 The file name has at most 49 characters. The agent works alone: nobody answers its questions, and its first message is the goal and the input as JSON.
 
@@ -282,13 +316,17 @@ A run of a workflow belongs to a case, and the agent of a step has tools for it.
 | `case_set_category` | Files it under a category of `dev/cloud/src/cases/categories.ts`. Without that file the agent does not have this tool |
 | `case_set_tag` | Sets a tag, such as `channel` to `web` |
 | `case_attach_file` | Attaches a text as a `.txt`, `.md`, `.csv`, or `.json` file, of at most 100,000 characters |
-| `case_open_file` | Reads a text file of the case, of at most 1 MB, by its id. A long file comes in parts of 98,000 characters |
+| `list_files` | Lists the files of the case, also those that a person or another step attached |
+| `view_file` | Opens one by its id. The agent sees images as they are, such as a photo of a handwritten sheet, and reads text files in parts of 98,000 characters |
 
 - Say in the `goal` or the `instructions` when to use them, such as `Name the case after the order.` The agent already knows to comment on a choice between alternatives and on a problem.
 - What it posts appears at once and stays, also when the step fails. A step that is tried again adds its comments beside those of the first attempt.
 - One run posts at most 100 comments and changes, and at most 20 files.
 - The next step does not see what the agent attached. Put a field such as `summaryFileId` in the `outputSchema`, and say in the goal that it is the id of the attached file.
-- The agent cannot list the files of a case. Give it the id of a file in the step's input. It reads text only, so turn a PDF into text in a step before it.
+- When the step is about one file, put its id in the input and say so in the goal. The agent then opens it at once and does not have to choose from the list.
+- To see images, the agent needs a model that can read them. When it cannot do without, [make the push check it](#when-the-agent-has-to-see-images). Only a limited number stays in its view at a time, so for many files let it note what it reads, or give each file to [an item of its own](backend.md).
+- PDF, Word and Excel files cannot be opened yet. Turn them into text in a step before it.
+- `view_file` replaces `case_open_file`. Change instructions that name the older tool at your next push; until then the agent is told about the new name.
 
 ## Let an agent leave a note
 
@@ -341,6 +379,8 @@ support-chat  (agent support)
 The model is checked when you push.
 No problems found.
 ```
+
+What the model must be able to read stands in a line `Needs`, such as `images, for the viewing of files` or `images, for find_sheet_photo (optional)`.
 
 Read the `Data` lines before each push: they are everything the agent can reach, whatever a person asks it to do.
 
