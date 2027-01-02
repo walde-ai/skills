@@ -1,7 +1,15 @@
 # Market data
 **This document defines how to read the market price dataset and anchor prices to it**
 
-The market layer of this skill is the dataset `market-prices.csv`, shipped and maintained with the skill: one row per quoted line, drawn from Italian agency quotes across zones and months. It serves three judgements: where a sell price sits against the market (positioning and margin, through `pricing.md`), what an external quote's prices mean (the comparison step of `validation.md`), and whether a module is worth quoting at all. Every number in it is EUR, excluding VAT, in whole euro. A market figure never enters the customer-facing sections of an estimate, and neither does the dataset's vocabulary: everything you say to the user or write into the document follows the plain-language rule of this file.
+The market layer of this skill is the dataset `market-prices.csv`, shipped and maintained with the skill: one row per quote line, by service, zone, and month. A few rows are lines of real quotes from Italian agencies, and all other rows are modelled from them. It serves three judgements: where a sell price sits against the market (positioning and margin, through `pricing.md`), what an external quote's prices mean (the comparison step of `validation.md`), and whether a module is worth quoting at all. Every number in it is EUR, excluding VAT, in whole euro. A market figure never enters the customer-facing sections of an estimate, and neither does the dataset's vocabulary: everything you say to the user or write into the document follows the plain-language rule of this file.
+
+## Where the prices come from
+
+14 rows of the file are real quote lines, from 4 quotes that agencies in Milan and Rome issued. They carry the tag `ORG`, and the file leaves the names of the agencies out. Every other row is modelled and carries the tag `SNT`: its quote and its agency do not exist. The maintainers of this skill calculate a modelled price from the hours the service takes and an hourly rate for the zone, and vary it from agency to agency. They set the hours and the rates so that the modelled prices agree with the real ones.
+
+The real rows cover these services: `web-marketing-website`, `social-management`, `video-production`, `strategy-consulting`, `design-brand-identity`, `meta-monthly-management`. The prices of every other service are modelled alone, with no real quote behind them. This holds for all software, online shop, Google Ads, and SEO services.
+
+Compute a band from all rows, real and modelled, and treat it as an estimate of the market. The tag tells you what you can say about its origin: never present a modelled row, or a count of modelled rows, as quotes that agencies issued.
 
 ## The dataset
 
@@ -11,13 +19,13 @@ The market layer of this skill is the dataset `market-prices.csv`, shipped and m
 |---|---|
 | `line-item` | The service as it appears on the quote line, including scope qualifiers such as page counts or tiers ("Marketing website (up to 6 pages)") |
 | `line-item-code` | The fixed taxonomy code for that service (the table at the bottom of this file) |
-| `quote-id` | The quote the line belongs to (`Q-###`) |
-| `agency-id` | The anonymized agency that issued the quote (`A-##`) |
+| `quote-id` | The quote the line belongs to, real or modelled (`Q-###`) |
+| `agency-id` | The agency of the quote (`A-##`): anonymized when the quote is real, invented when it is modelled |
 | `country` | ISO country code (today always `IT`) |
-| `zone` | The city market the quote comes from (today `milan` or `rome`) |
+| `zone` | The city market of the quote (today `milan` or `rome`) |
 | `cadence` | How the line is billed: `one-off`, `monthly`, `per-deliverable`, `active-months` |
-| `price` | The quoted price in whole euro, excluding VAT |
-| `tag` | A fixed dataset marker, carried unchanged between releases, never interpreted when reading prices |
+| `price` | The real or modelled price in whole euro, excluding VAT |
+| `tag` | The origin of the row: `ORG` for a line of a real quote, `SNT` for a modelled line |
 | `date` | The quote's month, `YYYY-MM` |
 
 The dataset is maintained and shipped with this skill. Never edit it and never append rows to it: it is a read-only reference. When the user shares a real quote in conversation, that quote may anchor that one comparison as a single stated data point beside the dataset — never by becoming a row.
@@ -26,7 +34,7 @@ The dataset is maintained and shipped with this skill. Never edit it and never a
 
 Never read the whole file into context, and never compute a statistic in your head. Filter programmatically, in this order: by `line-item-code` first, then `zone`, then `cadence`. Then compute every statistic with code execution — counts, medians, quartiles — from the filtered rows. A band is computed on demand as the quartiles of the filtered rows: low around the 25th percentile, typical around the median, high around the 75th.
 
-A peek at the file's first rows is never a lookup: the rows are sorted by quote, not by service, so any service's rows sit anywhere in the file, and a truncated read tells you nothing about what the dataset holds. Run the filter over the whole file — grep the code, then the zone, then the cadence, or load the CSV with a script — for example `grep "web-marketing-website" market-prices.csv | grep ",milan," | grep ",one-off,"` — and only then conclude anything. The `zone` column carries `milan` or `rome` today. When your first filter comes back empty, the answer is a wider filter, never "no data": check the code's rows in the other zone, then scale through the zone rules below (Zones without data, A zone you do not know). Never tell the user a module has no market basis while the taxonomy carries its code — the filter was too narrow, not the dataset empty.
+A peek at the file's first rows is never a lookup: the rows are sorted by quote, not by service, so any service's rows sit anywhere in the file, and a truncated read tells you nothing about what the dataset holds. Run the filter over the whole file — grep the code, then the zone, then the cadence, or load the CSV with a script — for example `grep "web-marketing-website" market-prices.csv | grep ",milan," | grep ",one-off,"` — and only then conclude anything. The `zone` column carries `milan` or `rome` today. When your first filter comes back empty, the answer is a wider filter, never "no data": check the code's rows in the other zone, then scale through the zone rules below (Zones without data, A zone you do not know). Never tell the user a module has no reference price while the taxonomy carries its code — the filter was too narrow, not the dataset empty.
 
 ### Normalize before comparing
 
@@ -37,15 +45,15 @@ A peek at the file's first rows is never a lookup: the rows are sorted by quote,
 
 ### State the basis beside every band
 
-While you work, every band carries its sample count and you never lean on a band without knowing it: a cell with fewer than 8 observations is not a band — read the individual points; a cell with 8 to 19 observations carries a band with a low-confidence caveat; a larger cell carries a band you can trust. What the user hears is the rounded, plain version of the same statement — "circa 50 preventivi recenti" (about 50 recent quotes), never "46 rows" or an exact tally. The exact count is your confidence discipline; the rounded count is the user's basis.
+While you work, every band carries its sample count and you never lean on a band without knowing it: a cell with fewer than 8 observations is not a band — read the individual points; a cell with 8 to 19 observations carries a band with a low-confidence caveat; a larger cell carries a stable band. The count says how stable the band is, and nothing about how many real quotes stand behind it, because most rows are modelled. It is your confidence discipline and never reaches the user, not even rounded: "circa 50 preventivi recenti" (about 50 recent quotes) would present modelled rows as quotes. The user hears where the price comes from, in the words of the plain-language rule below.
 
 ### Recency
 
-Prefer rows dated within the last six months: compute bands from those rows, exclude older rows from the band itself, and let the recency show in the stated basis — "circa 20 preventivi recenti" when most of the rows are fresh, the exact split staying in your working. When the newest row in the whole file is older than twelve months, say the dataset's vintage plainly before quoting any band, and weigh the estimate's confidence accordingly.
+Prefer rows dated within the last six months: compute bands from those rows and exclude older rows from the band itself. The date of a modelled row is the month it is modelled for, so never tell the user that a price rests on recent quotes. When the newest row in the whole file is older than twelve months, say the dataset's vintage plainly before quoting any band, and weigh the estimate's confidence accordingly.
 
 ### Zones without data
 
-When a code and cadence carry rows in one zone but none in the other, extrapolate only from the zone gap the dataset itself records: take the same code and cadence in the covered zone, compute the ratio of its median to the other zone's median for codes covered in both, and scale. Label the result as an extrapolation and present it as such — it is a derived number, not a quoted one.
+When a code and cadence carry rows in one zone but none in the other, extrapolate only from the zone gap the dataset itself records: take the same code and cadence in the covered zone, compute the ratio of its median to the other zone's median for codes covered in both, and scale. Label the result as an extrapolation and present it as such — it is a derived number, not a price of the dataset.
 
 ### A zone you do not know
 
@@ -59,21 +67,27 @@ The dataset anchors the sell price, and through `pricing.md`'s assumption basis 
 
 ## Say market figures plainly
 
-The analysis is statistical; the conversation is not. Medians, percentiles, quartiles, datasets, rows, sample sizes, and intervals with counts in brackets are working vocabulary — what you compute with — and they are never spoken to the user or written into the document: the user is a business person, not an analyst. Say what the price rests on, in the user's language, with a rounded count and the market named as agencies and cities: "il prezzo di riferimento è 540 euro, sulla base di circa 50 preventivi recenti di agenzie attive a Roma", "most similar projects land between 1,500 and 2,400 euro", "price is based on recent quotes from agencies in your area". The method stays yours; the sentence stays theirs.
+The analysis is statistical; the conversation is not. Medians, percentiles, quartiles, datasets, rows, sample sizes, and intervals with counts in brackets are working vocabulary — what you compute with — and they are never spoken to the user or written into the document: the user is a business person, not an analyst. Say what the price rests on, in the user's language: "il prezzo di riferimento è 540 euro: è una stima di mercato, costruita su pochi preventivi reali di agenzie di Milano e Roma", "our market estimate for a project like this is between 1,500 and 2,400 euro". For a service that no real row covers, say that too: "it is an estimate, and we have no real quotes for software to compare it with". The statistics stay yours; the sentence stays theirs.
 
 ## Judging an external quote
 
-When `validation.md` compares an external quote against the market, map each of its lines to a taxonomy code below (scope qualifiers in the line-item names show how quoted scopes map), then filter, normalize, and compute the band. Give a plain verdict — below, within, or above the band — with the basis stated beside it the way the plain-language rule above phrases it, and flag what the comparison surfaces beyond price: scope the quote omits, and missing terms. When the code, zone, and cadence combination carries no rows, say so plainly and fall back to the structural comparison `validation.md` defines — never invent a market figure.
+When `validation.md` compares an external quote against the market, map each of its lines to a taxonomy code below (scope qualifiers in the line-item names show how quoted scopes map), then filter, normalize, and compute the band. Give a plain verdict — below, within, or above the band — with the basis stated beside it the way the plain-language rule above phrases it. The band is an estimate of the market, so never tell the user that other agencies quoted less or more. Flag what the comparison surfaces beyond price: scope the quote omits, and missing terms. When the code, zone, and cadence combination carries no rows, say so plainly and fall back to the structural comparison `validation.md` defines — never invent a market figure.
 
 ## The methodology preamble
 
-When an estimate's prices lean on the market dataset, the methodology preamble (see `document.md`) states the basis in plain language, written in the document's own language — an Italian document carries an Italian preamble, an English one English. The reader is the customer: rounded counts, no dataset vocabulary, no statistics, no collection windows. The mould, first in English for an English document, then in Italian for an Italian one:
+When an estimate's prices lean on the market dataset, the methodology preamble (see `document.md`) at the top of the estimate says in one sentence where those prices come from. It is written in the document's own language — an Italian document carries an Italian preamble, an English one English. The reader is the customer: no dataset vocabulary, no statistics, no collection windows. The mould, first in English for an English document, then in Italian for an Italian one:
 
-> The price is based on around 400 recent quotes from Italian agencies active in Milan and Rome.
+> The market prices in this estimate come from a model built on a few real quotes from agencies in Milan and Rome.
 
-> I prezzi si basano su circa 400 preventivi recenti di agenzie italiane attive a Milano e Roma.
+> I prezzi di mercato di questo preventivo vengono da un modello costruito su pochi preventivi reali di agenzie di Milano e Roma.
 
-Round every count the way a person rounds in speech — "circa 400", "circa 50", "una decina" — and name the market plainly (the agencies' cities, or "in your area"), never the mechanism that produced the number. Never invent a basis the dataset does not carry: read the real counts from the file, then round them for the prose.
+When the estimate prices a service that no real row covers, the sentence goes on and names that service in the customer's words, here for software:
+
+> The market prices in this estimate come from a model built on a few real quotes from agencies in Milan and Rome; none of those quotes covers software.
+
+> I prezzi di mercato di questo preventivo vengono da un modello costruito su pochi preventivi reali di agenzie di Milano e Roma; nessuno di quei preventivi riguarda il software.
+
+Every estimate that uses the dataset carries this sentence. Never replace "a few real quotes" with the number of quotes or rows in the file, because most of them are modelled, and never name a basis the dataset does not carry.
 
 ## The line-item taxonomy
 

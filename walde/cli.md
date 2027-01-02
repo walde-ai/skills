@@ -4,7 +4,7 @@ Command reference for builder workflows. The binary is `walde`. Every command ex
 
 ## Environments and credentials
 
-By default the CLI talks to the Walde platform with no configuration. Every command accepts the global `--stage <name>` option, which selects a named configuration: the CLI reads `walde.<name>.json` from the workspace or from `~/.walde/`, and keeps the credentials of that configuration apart, in `~/.walde/credentials.<name>.json`. Customers do not need it unless Walde gives them a stage name.
+By default the CLI talks to the Walde platform with no configuration. Every command accepts the global `--stage <name>` option, which selects a named configuration: the CLI reads `walde.<name>.json` from the workspace or from `~/.walde/`, and keeps the credentials of that configuration apart, in `~/.walde/credentials.<name>.json`. Customers do not need it unless Walde gives them a stage name. When neither file sets an `endpoint` for the stage, the command reaches the Walde platform, and the CLI says so on stderr before it does anything: `No endpoint is set for the stage "<name>", so it uses https://api.gamma.walde.ai.`
 
 `walde login [--user <email>] [--password-stdin [--new-password-stdin]]` authenticates with email and password and stores the tokens in `~/.walde/credentials.json`, readable by its owner only. It prompts for what the flags do not give; in a script, pass `--user <email> --password-stdin` and pipe the password, for example `printf '%s' "$WALDE_PASSWORD" | walde login --user ada@example.com --password-stdin` (one trailing newline is dropped).
 
@@ -16,9 +16,9 @@ Password changed
 Authentication successful
 ```
 
-When the account did not ask for a new password, the command prints `No password change was needed` instead of `Password changed`, and the password stays as it was. Without `--new-password-stdin`, an account that must set a new password fails with a message that says so; a second line on stdin without the option, or a third line, is refused before any sign-in. A temporary password expires if unused: the command then says so, and only Walde can issue a new one. An account that asks for MFA cannot sign in with the CLI: the command says so and exits with 1.
+When the account did not ask for a new password, the command prints `No password change was needed` instead of `Password changed`, and the password stays as it was. Without `--new-password-stdin`, an account that must set a new password fails with a message that says so; a second line on stdin without the option, or a third line, is refused before any sign-in. A temporary password expires if unused: the command then says so, and only Walde can issue a new one. A forgotten password is reset in the hub, with **Forgot password?** on its login. The reset ends every session of the account, so the CLI then needs `walde login` again. An account that asks for MFA cannot sign in with the CLI: the command says so and exits with 1.
 
-`walde credentials get` prints the stored access, refresh, and ID tokens; `walde credentials get-token` prints only the ID token, ready for a script; `walde credentials refresh` exchanges the refresh token for fresh tokens. A credentials file written by the Walde platform inside an agent container (marked `"kind": "run"`) holds a self-refreshing run token: commands renew it through the platform when it nears expiry, so `walde` keeps working for the container's whole lifetime. Never run `walde login` against such a file.
+`walde credentials get` prints the stored access, refresh, and ID tokens; `walde credentials get-token` prints only the ID token, ready for a script; `walde credentials refresh` exchanges the refresh token for fresh tokens. `get` and `get-token` first renew a token that has five minutes or less left. All three work on the sign-in of the run's `--stage`: they renew with its configuration and write to its credentials file. When one of them cannot renew the token or has none to give, it exits with 1, prints nothing on stdout, and says why on stderr: `No credentials found` when nobody has signed in on the stage, `The sign-in is over` when Walde refuses its refresh token, both with the `walde login` command to run, or `The token could not be renewed` with the reason, for example a network that is down. The last one needs no new login: run the command again once the reason is gone. A credentials file written by the Walde platform inside an agent container (marked `"kind": "run"`) holds a self-refreshing run token: commands renew it through the platform when it nears expiry, so `walde` keeps working for the container's whole lifetime. Never run `walde login` against such a file.
 
 ## Project management
 
@@ -42,7 +42,9 @@ The server also runs the [workflows](backend.md#workflows) of the project, witho
 
 `walde site list` prints every site with ID, name, region, state, URL, and custom domains.
 
-`walde site create [site-name] --region <region> [--locale <code>] [--wait <timeout-seconds>]` creates a site, prompting for the name when it is omitted. `--locale` declares the site's primary language (a catalogue code such as `it-it`); without it the site has none, and the language can be set later in the hub under Settings › Language. Without `--wait` the command returns as soon as the request is accepted; with it, the command polls until provisioning completes or the timeout passes.
+`walde site create [site-name] --region <region> [--locale <code>] [--wait <timeout-seconds>]` creates a site, prompting for the name when it is omitted. `--locale` declares the site's primary language (a catalogue code such as `it-it`); without it the site has none, and the language can be set later in the hub under Settings › Language. Without `--wait` the command returns as soon as the request is accepted; with it, the command waits until the setup ends or the time is over. When somebody deletes the site meanwhile, the command says so and exits with 1.
+
+When the time is over, the setup goes on: the command exits with 1 and names the ID of the site, and `walde site list` shows its state. When the setup fails, the command exits with 1 too, and the site exists in the state `ERROR`: contact Walde support with its ID, or delete it with `walde site delete --id <id>`. Do not run `walde site create` again after either one, because that creates a second site.
 
 `walde site add-custom-domain (--id <id> | --name <name>) --domain <domain>` adds a custom domain to a site and prints the DNS entries to create at the domain's DNS provider: the certificate validation record and the CDN record.
 
@@ -55,7 +57,7 @@ $ walde site associate-certificates --id my-site-id
   Some domains are still pending. Wait for DNS propagation and retry.
 ```
 
-`walde site delete [--id <id>] [--name <name>] [--confirm] [--wait <timeout-seconds>]` deletes a site and its resources. The platform refuses while any store or user pool of the site has termination protection enabled: the command prints the refusal, which starts with `site/protected-resources:`, lists every protected store and user pool, and names the steps that lift the protection. Once the delete is accepted, the site's stores and user pools leave with it, and all its cases are deleted for good, with their runs, comments and files. Deleting a site that is already deleted changes nothing: the command says so and exits with 0.
+`walde site delete [--id <id>] [--name <name>] [--confirm] [--wait <timeout-seconds>]` deletes a site and its resources. The platform refuses while any store or user pool of the site has termination protection enabled: the command prints the refusal, which starts with `site/protected-resources:`, lists every protected store and user pool, and names the steps that lift the protection. Once the delete is accepted, the site's stores and user pools leave with it, and all its cases are deleted for good, with their runs, comments and files. Deleting a site that is already deleted changes nothing: the command says so and exits with 0. With `--wait`, the command exits with 1 when the time is over while the deletion goes on, and `walde site list` names the site until it is gone. When the deletion fails, run the command again, and contact Walde support if it fails a second time.
 
 Every site command that takes `--id` and `--name` shows an interactive site selection when neither is given.
 
@@ -140,6 +142,18 @@ A workflow with a mistake stops the push before anything is sent, and the comman
 ```
 
 `walde ui push [--path <directory>] [--site-id <siteId>] [--target <stageName>] [--no-cache-invalidation]` uploads the built UI files from a directory, defaulting to the one configured in `walde.json`, and invalidates the CDN cache.
+
+Both commands upload everything inside the built folder, except names that start with a dot (`.env`, `.git`), `node_modules` beside a `package.json`, and links that lead to one of these or out of the workspace. A link to any other file or folder of the workspace is followed. `walde ui push --site-id` reads no workspace, so there a link may lead only to something inside the pushed folder. `.well-known` is uploaded, but a file in it is served only when its name has an extension. A folder without a file to publish, or with a link that leads nowhere or in a circle, fails the push before anything is uploaded. When the folder holds a `package.json` or `walde.json` at its top level, the push warns that it looks like a source folder: everything in it becomes public, so point `ui.distFolder` at the built folder. The push prints what it leaves out:
+
+```text
+! Left out of the upload, because these names, and links that lead to such a name or out of the workspace, are never published: .env, config.json
+```
+
+When files of the UI cannot be uploaded, `walde push` and `walde ui push` exit 1, name the files, and say what the site shows now. Pages are uploaded after every other file and `index.html` last, so while a script or a style is missing, the previous pages stay. Push again to complete the update:
+
+```text
+✗ Pushing UI... 1 of 12 UI files could not be uploaded. The site still shows its previous page. 10 other files are new and replaced any of the same name. Push again to complete the update. Not uploaded: assets/app-2.js (Access Denied). Not sent because of that: index.html.
+```
 
 `walde cloud push [--site-id <siteId>] [--target <stageName>] [--path <cloudSrcDir>]` deploys only the cloud code: it installs the cloud package dependencies, syncs the user pool registries, type-checks, and pushes `tasks/`, legacy `apis/`, `stores/`, `user-pools/`, and the other cloud code directories beside them from the cloud source directory (default `dev/cloud/src`; a missing directory means none). `walde push` and `walde cloud push` both wait until the platform has applied the cloud code, usually 10 to 30 seconds, and print `✓ Pushing cloud code...` only then. A deploy the platform refuses applies nothing of the push, not even unrelated task changes, and the command exits 1 with the reason and what to do:
 
@@ -611,14 +625,39 @@ Every `walde user` subcommand targets one pool through `--pool <name>` (default:
 
 | Command | Options | What it does |
 |---|---|---|
-| `walde user create` | `--email <email>`, `--name <name>`, `--group <name>` (repeatable), `--attribute <name=value>` (repeatable) | Invites the user with a verified email and emails a temporary password; with `--local` it prints the password. Every custom attribute the pool requires must be passed with `--attribute`. |
+| `walde user create` | `--email <email>`, `--name <name>`, `--language <language>`, `--group <name>` (repeatable), `--attribute <name=value>` (repeatable) | Invites the user with a verified email and emails a temporary password; with `--local` it prints the password. Every custom attribute the pool requires must be passed with `--attribute`. |
 | `walde user list` | target and `--pool` only | Prints `EMAIL`, `ID`, `STATUS`, `ENABLED`, and `CREATED` for every user of the pool. |
+| `walde user update` | `--name <name>`, `--language <language>`, at least one of them | Changes the name or the language of the user. What you do not name stays as it is. The language is two small letters, such as `it`. |
 | `walde user add-group` | `--group <name>` | Adds the user to a declared group. |
 | `walde user remove-group` | `--group <name>` | Removes the user from a group. |
 | `walde user disable` | | Disables the user so they cannot sign in. |
 | `walde user enable` | | Re-enables a disabled user. |
 | `walde user reset-password` | | Requires a password reset and emails a reset code; with `--local` it prints the six-digit code. |
 | `walde user delete` | `--confirm` | Permanently deletes the user, asking for confirmation unless `--confirm` is passed. |
+| `walde user link` | `--channel <whatsapp\|telegram>`, `--port <port>` with `--local`, `--json` | Creates a link with which the user connects their own account, to talk with [the agent that answers the pool](agents.md#let-your-customers-reach-it-from-their-phone). |
+| `walde user accounts` | `--json` | Lists the WhatsApp and Telegram accounts that the user connected. |
+| `walde user unlink` | `--account <id>`, `--json` | Disconnects one of them. The id is the one that `walde user accounts` prints. |
+
+```console
+$ walde user update --email anna@example.com --language it
+Updated anna@example.com in pool 'members'.
+
+$ walde user link --email anna@example.com --channel whatsapp
+Send this link to anna@example.com. It works once, until 7 January 2027, 10:30.
+
+  https://wa.me/391234567890?text=LINK-K7M4Q-2XH9P
+
+Or let them send the code LINK-K7M4Q-2XH9P to Walde on WhatsApp.
+
+$ walde user accounts --email anna@example.com
+ID                          CHANNEL   LINKED              LAST MESSAGE
+01KDR6M8Q4T0V6X2Y9ZABCDEFG  whatsapp  31 Dec 2026, 10:41  2 Jan 2027, 18:05
+
+$ walde user unlink --email anna@example.com --account 01KDR6M8Q4T0V6X2Y9ZABCDEFG
+anna@example.com is no longer linked to this WhatsApp account.
+```
+
+Send the link to nobody but the user: whoever sends the code first is this user for the agent. With `--local` the link is a page of `walde dev` that stands for the phone, so it opens only while `walde dev` runs. These three commands print a refusal as `Error: <sentence>` on stderr and exit with 1. `--json` prints `{ "code": … }` or `{ "accounts": … }`.
 
 ## Cases
 
@@ -739,7 +778,7 @@ The text output shows control characters in a visible form, such as `\u001b`, so
 
 `walde env list [--site-id <siteId>] [--target <stageName>]` prints the variables and secrets declared by the site's tasks, their values (masked for secrets), which tasks, connectors, and user pools use each entry, the environment's byte size against the 4 KB limit, and the propagation state. `Applying changes…` needs nothing from you: the saved values are on their way to the deployed tasks, also while a cloud code deploy runs, which applies them before it ends. `Changes not applied` means the deployed tasks still run with older values; it prints the reason and `walde env propagate` applies them.
 
-`walde env set <NAME> [VALUE] [--from-stdin] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` sets or replaces the value of a declared entry. An entry is declared by the first deploy of a task that reads it, so before that push the command refuses its name; when a push adds a required entry, `walde push` lists it before it deploys, and you can set it as soon as the deploy has declared it, while the deploy runs or after it. A secret refuses a positional `VALUE`, so it never enters shell history: it opens a hidden prompt, or reads standard input with `--from-stdin`. `--wait` polls until the change reaches the deployed tasks or fails.
+`walde env set <NAME> [VALUE] [--from-stdin] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` sets or replaces the value of a declared entry. An entry is declared by the first deploy of a task that reads it, so before that push the command refuses its name; when a push adds a required entry, `walde push` lists it before it deploys, and you can set it as soon as the deploy has declared it, while the deploy runs or after it. A secret refuses a positional `VALUE`, so it never enters shell history: it opens a hidden prompt, or reads standard input with `--from-stdin`. `--wait` polls until the change reaches the deployed tasks or fails; when the site is deleted meanwhile, the command says so and exits with 1.
 
 `walde env delete <NAME> [--confirm] [--wait <seconds>] [--site-id <siteId>] [--target <stageName>]` clears the configured value and keeps the declaration, asking for confirmation unless `--confirm` is passed.
 
@@ -832,6 +871,56 @@ Connected  https://github.com/acme/borvano-site
 `walde github sync` syncs now. `walde github replace [--confirm]` makes the GitHub branch equal to `main`, losing changes made only on GitHub; it asks for the branch name unless `--confirm`. `walde github disconnect [--confirm]` stops syncing; nothing is deleted on GitHub.
 
 A conflict never blocks either side: Walde pushes its changes to `<branch>-sync` and opens a pull request into the branch; merge it on GitHub and syncing resumes on its own.
+
+## WhatsApp
+
+`walde whatsapp` gives the business's own WhatsApp numbers to the stages of a project and manages its message templates ([how tasks use them](backend.md#whatsapp-messages-with-customers)). A number is connected in the hub, under **Account › Connections**. Commands take `--project <projectId>` (default: the `walde.json` workspace), print `Error: <message>`, and exit 1 on a failure.
+
+`walde whatsapp status [--json]` prints the numbers of each stage and what stops them. `walde whatsapp use <number> --target <stage> [--identifier <id>] [--move]` gives a number to a stage, under `default` unless named. `--move` takes it from the stage that uses it, which otherwise is a question. `walde whatsapp release --target <stage> [--identifier <id>]` takes it back.
+
+`walde whatsapp template create <name>` writes `dev/cloud/src/templates/<name>.ts`. Its texts are yours to write, and a push refuses the file until it has one. `walde whatsapp template list --target <stage>` prints what Meta said about each text:
+
+```text
+$ walde whatsapp template create order-ready
+Created dev/cloud/src/templates/order-ready.ts
+
+$ walde whatsapp template list --target prod
+order-ready       it  approved
+order-ready       en  approved, change in review
+booking-reminder  it  in review
+spring-offer      it  rejected: The text asks for personal data.
+```
+
+`walde whatsapp receive [text] --from <phone number> [--to <identifier>] [--button <id>] [--file <path>] [--port <port>]` gives a message to the running `walde dev`, as a customer would send it, and prints one line for each task that ran.
+
+## Stripe
+
+`walde stripe` connects the business's own Stripe accounts and gives them to the stages of a project ([how tasks use them](backend.md#payments-with-stripe)). An account is disconnected in the hub, under **Account › Connections**. Commands take `--project <projectId>` (default: the `walde.json` workspace), print `Error: <message>`, and exit 1 on a failure.
+
+`walde stripe connect` asks for the secret or restricted key and for the publishable key. The person types them: never ask for a key in a conversation. `--from-stdin` reads both from standard input, one on each line and in that order.
+
+`walde stripe use <account> --target <stage>` gives a stage the account, by its name on Stripe or its id, in place of the one it has. It means the account in test mode. `--live` means the live one, with which the stage charges real cards, and asks before it goes on. Without a terminal it needs `--yes`, which only the person may decide. `walde stripe release --target <stage>` takes the account back, and `walde stripe status [--json]` prints the account of each stage and what stops its payments.
+
+`walde task create --name FulfilOrder --kind task --trigger stripe` scaffolds a task that runs when a customer has paid.
+
+## Linked accounts
+
+A linked account is a WhatsApp or Telegram account that belongs to one of the people of the business. `walde linked-account` shows them and chooses [which agent answers on each](agents.md#let-people-reach-it-from-their-phone). Only the owner of the account, and members who may edit other members, can change it. Walde's support links an account to a person.
+
+```text
+$ walde linked-account list
+Account       Channel   Person                Default agent  Other agents
+393331234567  WhatsApp  counter@shop.example  Orders · Shop  not reachable
+7120045511    Telegram  nora@shop.example     Walde          -
+
+$ walde linked-account set-agent 393331234567 --project p-9mv4 --profile orders-chat --policy exclusive
+Orders gets the messages of 393331234567. Walde cannot be reached from this account.
+
+$ walde linked-account remove-agent 393331234567
+Walde gets the messages of 393331234567.
+```
+
+`--profile` is the profile of the agent, which needs a `chat` and a deploy to the stage `prod`. `--project` defaults to the `walde.json` workspace. With `--policy open` the person can still write to the other agents of the business by name, and with `exclusive` to this agent alone. With both, the account does not reach Walde. `--channel whatsapp|telegram` chooses when two accounts have the same number, and `--json` prints the accounts as JSON. `Hidden agent (no access to its project)` in the list is an agent in a project that you may not see. A refusal prints `Error: <message>` and exits 1.
 
 ## Billing
 

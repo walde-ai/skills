@@ -30,7 +30,7 @@ const admin = MakeWaldeAdmin({ credentialsProvider });
 
 Every other field is optional. Without them the client reaches the same environment the CLI reaches without `--stage`: values come, in order, from the arguments, from a `walde.json` found walking up from the current directory, from `~/.walde/walde.json`, and from the SDK's built-in defaults. Pass `stage: 'staging'` to read `walde.staging.json` files instead, or pass `endpoint`, `wsEndpoint`, `clientId`, and `region` explicitly.
 
-The client refreshes the ID token on its own whenever it has five minutes or less left, through the refresh token, and hands the new tokens to `save`. `admin.credentials().get()` resolves to the current (refreshed if needed) `Credentials`, `admin.credentials().getToken()` to the ID token alone, and `admin.credentials().refresh()` forces a refresh. Never log in on behalf of the user: they run `walde login` themselves.
+The client refreshes the ID token on its own whenever it has five minutes or less left, through the refresh token, and hands the new tokens to `save`. `admin.credentials().get()` resolves to the current (refreshed if needed) `Credentials`, `admin.credentials().getToken()` to the ID token alone, and `admin.credentials().refresh()` forces a refresh. When one of them fails, `unwrapErr()` is a text, and after `isErr()` the result also has a `code`: `refresh-token-refused` when the sign-in is over and only a new one helps, `no-credentials` when nothing is stored, and `other` for everything else, such as a network that is down. Never log in on behalf of the user: they run `walde login` themselves.
 
 A browser application uses `MakeWaldeAdmin` from `@walde.ai/sdk/browser-admin` instead. It requires all of `credentialsProvider`, `endpoint`, `wsEndpoint`, `clientId`, `region`, and `userPoolId`, and offers the read and configuration chains (sites, projects, formats, stores, environment) but no file-system operations: uploads, folder pushes, and downloads exist only on the Node client.
 
@@ -55,7 +55,7 @@ const site = (await admin.site({ id: created.id }).ready({ timeoutMs: 300_000 })
 const sites = (await admin.sites().list().resolve()).unwrap();
 ```
 
-Creation is asynchronous: `create()` returns at once with the site in `UPDATE_REQUESTED`, and `ready({ timeoutMs })` polls with growing intervals until the site settles, answering an error when it reaches `ERROR` or the time runs out. `ready()` is the one wait for every site operation, deletion included: after `site({ id }).delete()` it waits for `DELETED`. A site's `url` and `defaultLocale` are `Option` values: test them with `isSome()`.
+Creation is asynchronous: `create()` returns at once with the site in `UPDATE_REQUESTED`, and `ready({ timeoutMs })` polls with growing intervals until the site settles, answering an error when it reaches `ERROR` or the time runs out. `ready()` is the one wait for every site operation, deletion included: after `site({ id }).delete()` it waits for `DELETED`. When somebody deletes the site while you wait for its setup, `ready()` answers the site in `DELETED`, so check `state` before you use it. A site's `url` and `defaultLocale` are `Option` values: test them with `isSome()`.
 
 `site({ id }).setDefaultLocale('it-it')` declares the primary language of a site that is `UPDATED`; it can be changed, never cleared. `site({ id }).addCustomDomain('www.example.com')` starts a custom domain, and once its DNS records are in place `site({ id }).associateCertificates()` checks and attaches its certificate, answering per domain whether it is `associated` and a `reason` (`associated-now`, `certificate-not-ready`, `certificate-not-found`, or `distribution-not-found`).
 
@@ -117,9 +117,11 @@ await admin.site({ id: siteId }).uploadAssetsFromFolder({ path: './assets' }).re
 
 const manifest = (await admin.site({ id: siteId }).assets().resolve()).unwrap(); // { entries, basePath }
 
-await admin.site({ id: siteId }).uploadUiFromFolder({ path: './dev/ui/dist' }).resolve();
+await admin.site({ id: siteId }).uploadUiFromFolder({ path: './dev/ui/dist', workspaceRoot: '.' }).resolve();
 const { invalidationId } = (await admin.site({ id: siteId }).invalidateCache().resolve()).unwrap();
 ```
+
+`uploadUiFromFolder` leaves out names that start with a dot (but not `.well-known`), `node_modules` beside a `package.json`, and links that lead to one of these or out of `workspaceRoot`, the folder of the project; without `workspaceRoot` no link may leave the uploaded folder. Pass `onLeftOut: (paths) => ...` to hear of what is left out. It errs for a folder without a file to publish. `uploadUiFromFolder` and `uploadAssetsFromFolder` err with a `WaldeUploadError` when files did not arrive, also when you pass `onProgress`: `failures` holds each file's `path` and `error`, `heldBack` the UI pages that were not sent because of them, and `siteState` says what the site shows now. Upload the folder again to complete it.
 
 `asset({ key }).upload(...)` takes the content type from the file extension and records the asset in the asset manifest; `rename` and `delete` update the manifest the same way. Uploads and UI pushes do not invalidate the CDN cache: call `invalidateCache()` afterwards, as `walde push` does. The asset chain also answers a PDF's preview addresses with `previews()` and `preview({ box })`, as `frontend.md` describes for the browser.
 
@@ -189,7 +191,7 @@ const live = (await project.stage({ name: 'prod' }).deployment().status().resolv
 
 `stage({ name }).deploy({ changeId })` builds and deploys that commit to the stage's site; the stage's branch does not move, so the next push to `main` resets the branch and deploys it again. `resolve()` waits for the outcome, reading it every five seconds, and answers the completed deployment; `start()` answers as soon as the platform accepts it, in the state `in-progress`. Both err with `WaldeDeployError`, whose `outcome` is `refused` (the platform's message, such as `deploy/busy` while the stage has a deployment in progress), `failed` (with `deploymentId` and `reason`), or `unknown` (the deployment could not be read three times in a row). Starting a deployment needs a root user or an agent's run token; `member` users are refused.
 
-`stage({ name }).deployment()` reads what the stage shows now (an error starting `deploy/nothing-live` when nothing completed there yet), `deployment({ deploymentId })` one deployment, and `deployments().list({ limit, before })` the stage's deployments newest first. A deployment carries `deploymentId`, `stageName`, `siteId`, `changeId`, `title`, `trigger` (`push`, `initial`, or `restore`), `state`, and `requestedAt`; a finished one adds `finishedAt`, `ui` (`published`, `not-published`, or `unknown`), and `cloudDeployId` (`null` when it pushed no cloud code, else readable through `site({ id }).deploy({ deployId }).status()`), and a failed one `reason` and `message`. A deployment still in progress 75 minutes after its request reads as failed with the reason `no-outcome`. `limit` takes 1 to 50. `project({ id }).stage` keeps its `add`, `update`, and `remove` members for editing stages.
+`stage({ name }).deployment()` reads what the stage shows now (an error starting `deploy/nothing-live` when the stage has no live deployment, also for a project on a site already in use, until its first push or restore), `deployment({ deploymentId })` one deployment, and `deployments().list({ limit, before })` the stage's deployments newest first. A deployment carries `deploymentId`, `stageName`, `siteId`, `changeId`, `title`, `trigger` (`push`, `initial`, or `restore`), `state`, and `requestedAt`; a finished one adds `finishedAt`, `ui` (`published`, `not-published`, or `unknown`), and `cloudDeployId` (`null` when it pushed no cloud code, else readable through `site({ id }).deploy({ deployId }).status()`), and a failed one `reason` and `message`. A deployment still in progress 75 minutes after its request reads as failed with the reason `no-outcome`. `limit` takes 1 to 50. `project({ id }).stage` keeps its `add`, `update`, and `remove` members for editing stages.
 
 ## Stores, user pools, and the environment
 
@@ -259,13 +261,25 @@ A book also offers `entries().get(id)` and `.list()`, `balance({ account })`, `b
 
 ```typescript
 const pool = admin.site({ id: siteId }).userPool({ name: 'users' });
-await pool.user({ email: 'ada@example.com' }).profile({ name: 'Ada Lovelace' }).groups('editor').create().resolve();
+await pool.user({ email: 'ada@example.com' }).profile({ name: 'Ada Lovelace', language: 'en' }).groups('editor').create().resolve();
+await pool.user({ email: 'ada@example.com' }).profile({ language: 'it' }).update().resolve();
 await pool.user({ email: 'ada@example.com' }).group('admin').add().resolve();
 await pool.user({ email: 'ada@example.com' }).disable().resolve();
 const firstPage = (await pool.users().resolve()).unwrap();
 ```
 
-The verbs are `create`, `group(name).add()` / `.remove()`, `disable`, `enable`, `resetPassword`, and `delete`; `users().cursor(c)` pages the listing. As in handlers, no operation accepts a password.
+The verbs are `create`, `update`, `group(name).add()` / `.remove()`, `disable`, `enable`, `resetPassword`, and `delete`; `users().cursor(c)` pages the listing. `update()` changes the name and [the language](backend.md#user-administration) that `profile` names and leaves the other one alone. It refuses groups and attributes, and a member of your account needs the permission "Edit site users" for it. As in handlers, no operation accepts a password.
+
+`linkedAccounts()` links the WhatsApp or Telegram of a user, who then talks with [the agent that answers the pool](agents.md#let-your-customers-reach-it-from-their-phone):
+
+```typescript
+const accounts = pool.user({ email: 'ada@example.com' }).linkedAccounts();
+const code = await accounts.createCode({ channel: 'telegram' }).resolve();   // send code.unwrap().url to the user
+const linked = await accounts.list().resolve();                              // [{ id, channel, linkedAt, lastMessageAt }]
+await accounts.unlink({ id: linked.unwrap()[0].id }).resolve();
+```
+
+The operations, their answers, and the refusals are those of [cloud code](backend.md#link-the-whatsapp-or-telegram-of-a-user). A member of your account needs the permission "Link WhatsApp and Telegram accounts" to create a code and to unlink, and "View site users" to list.
 
 `admin.site({ id }).taskErrors().find({ errorId })` finds the failure behind a cloud-code error id from the last 30 days:
 
@@ -342,6 +356,8 @@ A refusal is a `WaldeCaseError` with a `reason`, such as `already-resolved` or `
 `admin.usage().summary()` resolves to the current billing period's credits (`includedMicroCredits`, `purchasedMicroCredits`, `usedMicroCredits`, the period bounds, the plan's allowances, and `planName`, the live plan's name or `""` without one), and `admin.usage().breakdown({ fromDt: '2026-11-01', toDt: '2026-11-21' })` to the cost of a day range per agent and per project. Each item of a project names its `category`, such as `storage`, `apiCompute`, or `containerCompute` for the containers of its jobs and pools, whose quantities are `vcpuMinutes`, `memoryGigabyteMinutes`, and `diskGigabyteMinutes`. The breakdown's `workflows` lists what each workflow of a project cost (`projectId`, `projectName`, `workflow`, `microCredits`), the most expensive first, at full price; the agents and the projects count the same usage, so do not add it to `totalMicroCredits`.
 
 Figures are integers in micro-credits (one credit is 1,000,000) and instants are epoch milliseconds. The range must be `YYYY-MM-DD` dates within the last thirty-five days and not later than today (UTC); a refused range resolves to an error whose message starts with its reason, such as `usage/range-future`.
+
+`admin.usage().runs({ fromDt: '2026-12-28', toDt: '2026-12-28' })` resolves to one page of what each run of an agent used on each day, and `admin.usage().run('01KDR6M8Q4T0V6X2Y9ZABCDEFG')` to all that one run used. `projectId`, `agentSlug`, `limit` and `cursor` can be added to `runs`, and `nextCursor` is empty at the end. The members, the limits and the day on which figures are final are those of [the read in cloud code](backend.md#reading-the-usage-of-agent-runs). It reaches 34 days before today, one less than the breakdown. A refused read resolves to an error whose message starts with its code, such as `usage/run-not-found` or `usage/range-beyond-horizon`.
 
 ## GitHub
 

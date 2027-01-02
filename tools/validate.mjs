@@ -36,8 +36,6 @@ const FORBIDDEN_TERMS = [
   'packages/cdk',
   'packages/hub',
   'packages/pipeline',
-  'synthetic',
-  'SNT',
 ];
 
 // Folders at the package root that are never skills (rule 1).
@@ -260,6 +258,43 @@ if (existsSync(estimateSkillDir)) {
         fail(file, `rule 8: internal role vocabulary "${vocabulary.term}" must not appear in the estimate skill's copy`);
       }
     }
+  }
+}
+
+// ------------------------------------------------------------------ //
+// Rule 9 — the reading guide says which prices are real, and what it
+//          says matches the dataset: the number of rows tagged ORG, the
+//          number of quotes they come from, and the services they cover.
+// ------------------------------------------------------------------ //
+
+const GUIDE_FILE = 'estimate/market-data.md';
+const guidePath = join(PKG_ROOT, GUIDE_FILE);
+if (existsSync(guidePath) && existsSync(DATASET_PATH)) {
+  const realCodes = new Set();
+  const realQuotes = new Set();
+  let realRowCount = 0;
+  for (const line of readFileSync(DATASET_PATH, 'utf8').split('\n').slice(1)) {
+    // Only the first field can hold a comma, so count the others from the end.
+    const [code, quoteId, , , , , , tag] = line.split(',').slice(-9);
+    if (tag === 'ORG') {
+      realRowCount += 1;
+      realCodes.add(code);
+      realQuotes.add(quoteId);
+    }
+  }
+
+  const guide = readFileSync(guidePath, 'utf8');
+  const countSentence = `${realRowCount} rows of the file are real quote lines, from ${realQuotes.size} quotes`;
+  if (!guide.includes(countSentence)) {
+    fail(GUIDE_FILE, `rule 9: the guide must say "${countSentence}"`);
+  }
+  const servicesSentence = guide.match(/The real rows cover these services: ([^.]*)\./);
+  const statedCodes = servicesSentence === null ? [] : servicesSentence[1].replaceAll('`', '').split(', ');
+  if ([...statedCodes].sort().join() !== [...realCodes].sort().join()) {
+    fail(
+      GUIDE_FILE,
+      `rule 9: the services with real rows must be listed as "The real rows cover these services: ${[...realCodes].join(', ')}."`
+    );
   }
 }
 

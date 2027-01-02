@@ -2,7 +2,7 @@
 
 An agent acts through tools. A tool is a class in your workspace with a typed input, a typed output, and a handler that runs your code: read an order, book a slot, record a complaint. The model decides when to call it, from its description and its input schema.
 
-**An agent works in two ways.** It runs as a [step of a workflow](#give-an-agent-a-step-of-a-workflow), and the users of your business talk with it when its profile has a [`chat`](#give-it-a-model-and-a-container). A visitor of a site cannot talk with it. To see an agent work, push it and open the chat in the hub, or [start the workflow](backend.md#what-starts-a-workflow). On your machine you have `walde tool run`, the unit tests, and `walde agent check`.
+**An agent works in two ways.** It runs as a [step of a workflow](#give-an-agent-a-step-of-a-workflow), and people talk with it when its profile has a [`chat`](#give-it-a-model-and-a-container): the users of your business, and [your customers](#let-your-customers-reach-it-from-their-phone) when the chat names their user pool. A visitor of a site cannot talk with it. To see an agent work, push it and open the chat in the hub, or [start the workflow](backend.md#what-starts-a-workflow). On your machine you have `walde tool run`, the unit tests, and `walde agent check`.
 
 ## Write a tool
 
@@ -64,9 +64,44 @@ A result that does not match `outputSchema` is an error for the model too. An in
 
 ## Read who the agent talks with
 
-`this.context.run.person` is an `Option`: `some({ email, name, language })` when the agent talks with a person, `none` otherwise. When a tool shows people their own data, filter by this person and never by an address in the input, because the model fills the input and a customer can talk it into another address.
+`this.context.run.person` is an `Option`: `some({ email, name, language, user })` when the agent talks with a person, `none` otherwise. When a tool shows people their own data, filter by this person and never by an address in the input, because the model fills the input and a customer can talk it into another address.
+
+`user` says who the person is, in the form of the assignee of a case: `{ scope: 'walde', userId }` for a user of your Walde account, and `{ scope: 'pool', pool, userId }` for a user of a [user pool](backend.md#user-pools) of the site. The `userId` of a pool user is the one of `this.user().id` in your APIs. A colleague and a customer can have the same address, so a tool that customers can reach finds their data by `user` and refuses everybody else:
+
+```typescript
+const { person } = this.context.run;
+if (person.isNone() || person.value.user?.scope !== 'pool' || person.value.user.pool !== 'members') {
+  throw new WaldeToolError('Only members have bookings.');
+}
+const { userId } = person.value.user;
+```
+
+The groups and the attributes of the user are not in it, because a conversation can last for hours and they can change meanwhile. Read them from the pool when the tool needs them.
+
+`this.context.run.id` names the run. Keep it with the customer whom the run served when you need [what each customer costs](backend.md#reading-the-usage-of-agent-runs).
 
 `this.context.run.callKey` stays the same when a call that was interrupted, failed, or timed out is made again. Pass it as the idempotency key of an operation that must happen once, such as a payment or an order: the service then never does it twice, and one that stored a failure under the key answers that failure again. `this.context.logger` writes structured log lines, and `this.context.signal` fires when the run is stopped.
+
+## Work with files
+
+`this.context.files` holds the files that the agent can open with `view_file`: those of its case in a step, and those of the conversation in a chat. Take the id as an input of the tool, because the model knows it from its messages and from `list_files`:
+
+```typescript
+async handler({ fileId }: { fileId: string }): Promise<{ fileId: string }> {
+  const { bytes, name } = await this.context.files.open(fileId);
+  const total = sumOf(bytes); // your own code
+  const { id } = await this.context.files.add({ name: `${name}.txt`, contentType: 'text/plain', body: `Total: ${total}` });
+  return { fileId: id };
+}
+```
+
+- `open(id)` answers `{ name, contentType, bytes }`. It holds the whole file in the container's memory, up to 100 MiB.
+- `add({ name, contentType, body })` stores a file of 1 byte to 20 MiB and answers its `id`. Return the id, so that the agent can open the file. The tools of one run add at most 20 files.
+- A file that a tool adds is for the agent. The person in the chat and the page of the case do not show it.
+- When Walde refuses a file, for example because the id is wrong, the model reads why. You need not catch it.
+- Use this for a format that `view_file` does not open: read the bytes in the tool and return text.
+
+A unit test passes `files: new RecordingToolFiles()` from `@walde.ai/sdk/node` to `invokeTool`. Its `put({ name, contentType, body })` gives the run a file and answers the id, and `added` lists what the tool made. With `walde tool run` the run has no files.
 
 ## Run and test a tool
 
@@ -85,7 +120,7 @@ get_order: failed in 9 ms: There is no order 7.
 The model would receive: Error: There is no order 7.
 ```
 
-`--person '{"email":"anna@example.com","name":"Anna Rossi","language":"it"}'` sets the person, `--format json` prints one JSON document, and `--port` names a `walde dev` on another port. The exit code is 0 only when the tool succeeded.
+`--person '{"email":"anna@example.com","name":"Anna Rossi","language":"it"}'` sets the person, and with `"user":{"scope":"pool","pool":"members","userId":"..."}` in it a user of a user pool. `--format json` prints one JSON document, and `--port` names a `walde dev` on another port. The exit code is 0 only when the tool succeeded.
 
 In a unit test, `invokeTool` runs the tool through the same runtime:
 
@@ -209,9 +244,39 @@ A user of your business whose WhatsApp or Telegram is linked to Walde can write 
 
 - The agent has to be on the stage named `prod`. People see no stage on a phone, so an agent on any other stage cannot be reached there. A project without a stage of this name has no agent on a phone.
 - A profile that needs bound values cannot be reached from a phone, because nobody can give them there.
-- The agent reads text and voice notes. A message with an image or a document is refused.
+- The agent gets the photos, documents, and voice notes that the person sends, but no videos on WhatsApp ([files in a chat](#files-in-a-chat)).
 - The conversation belongs to your business. The hub shows it to the person who had it alone, and your business may get a view of all of them, so do not let the agent promise anybody that a conversation is private.
+- A linked account can have a default agent, for example on a shared shop phone. The person then writes to your agent without its handle, and does not reach Walde from this phone. The agent gets the same text as when it is named, and cannot tell the difference. The owner of the account sets it in the hub, under Account, Linked accounts, or with [`walde linked-account set-agent`](cli.md#linked-accounts), after the agent is deployed to the stage `prod`. If you rename the file of its profile, set it again.
 - The Chief of Staff tells people which agents there are. It goes by the chat's name and description, so say in the description what the agent is for.
+
+## Let your customers reach it from their phone
+
+The users of a [user pool](backend.md#user-pools) of your site can talk with one agent of the site from their own WhatsApp or Telegram. Name the pool in the `chat` of its profile, with the name of your business as your customers know it:
+
+```typescript
+readonly chat = {
+  name: 'Club desk',
+  description: 'Answers questions about courts and lessons.',
+  userPools: [MembersUserPool],
+  businessName: 'Riverside Tennis',
+};
+```
+
+- `userPools` and `businessName` need each other. Walde says the name, 1 to 60 characters, in its first answer on the phone, which tells the customer whose agent it is and that your business can read what they write.
+- One profile answers a pool, and the push refuses a second one for it. A profile that needs bound values cannot name a pool.
+- The customer links their account with a code, which [your cloud code creates](backend.md#link-the-whatsapp-or-telegram-of-a-user), or you with [`walde user link`](cli.md#user-pools-and-users). They end the link with `/unlink`.
+- While a user is disabled, or after you have deleted them, the agent gets nothing from their phone. The phone reads that the account cannot be used with your `businessName` at the moment, and to ask you. It gives no reason.
+- Every message from the linked account reaches this agent, without a name in front. The customer reaches no other agent, no command, and no hub.
+- It works on every stage. A customer is linked to a user of the pool of one site, so to try it on another stage, link a phone to a user there.
+- The agent is told [the language](backend.md#user-administration) that you gave the customer, and Walde writes its own messages in it, in English or Italian.
+- An account belongs to one customer of one business at a time: the newest link wins. An account that a user of a Walde account uses for work cannot be linked to a customer.
+- The agent talks with customers and colleagues alike, so its tools must read [who it talks with](#read-who-the-agent-talks-with) before they show or change anything.
+
+## Files in a chat
+
+A person can send files with a message, in the hub and from a phone. The agent reads the name of each below the text of the message, and opens what it needs with `view_file`, as [the agent of a step](#what-the-agent-can-do-with-its-case) does with the files of its case. It has `view_file` and `list_files` from the first file on, and later also opens what the person sent days before in the same conversation. You write no code for this. If the agent should do something with a file, say so in its instructions: "When somebody sends an invoice, check its total against the order."
+
+A file has at most 100 MiB in the hub, and what comes from a phone is limited by WhatsApp and Telegram. The files go when the conversation is deleted, 12 months after its last message.
 
 ## Choose a model
 
@@ -219,7 +284,7 @@ The push checks the model and, when the site does not offer it, lists the ones i
 
 ### When the agent has to see images
 
-The agent of a workflow step opens [the files of its case](#what-the-agent-can-do-with-its-case) on any model. One that reads no images is told where an image is and that it cannot see it. When the work cannot be done without seeing the images, list `WaldeFileView.images()` among the `tools` of the agent, a skill, or the step:
+The agent of a workflow step opens [the files of its case](#what-the-agent-can-do-with-its-case), and the agent of a chat [those of the person](#files-in-a-chat), on any model. One that reads no images is told where an image is and that it cannot see it. When the work cannot be done without seeing the images, list `WaldeFileView.images()` among the `tools` of the agent, a skill, or the step:
 
 ```typescript
 // dev/cloud/src/agents/credit-book.ts
@@ -234,8 +299,8 @@ export class CreditBook extends WaldeAgent {
 
 The push then refuses a profile whose model reads no images, and lists the models that do.
 
-- It adds no tool: an agent of a step has `view_file` and `list_files` without it.
-- An agent in a chat cannot open files, so leave it out there. Leave out `WaldeFileView.pdfs()` everywhere for now, because no agent opens a PDF yet.
+- It adds no tool: the agent has `view_file` and `list_files` without it.
+- `WaldeFileView.pdfs()` does the same for the pages of a PDF, such as a plan or a form with handwriting. An agent whose model reads no PDFs gets their text without it.
 
 A tool of yours can have such a need too. It is rare, because a tool answers with text: one that reads a picture itself, for example through a service, works with every model and needs nothing. Declare it for a tool whose answer helps only a model that sees, such as one that finds the id of a photo in the case, for the agent to open:
 
@@ -290,7 +355,7 @@ A workflow places it as any other step, with `classify: WaldeStep.of(Classify)`.
 | `tools` | no | Tools for this step alone, added to the agent's. A tool the agent already has is refused |
 | `connectors` | no | [Tools of connectors](backend.md#allowing-a-tool) for this step alone, added to the agent's. A tool the agent already allows is refused |
 
-The file name has at most 49 characters. The agent works alone: nobody answers its questions, and its first message is the goal and the input as JSON.
+The file name has at most 49 characters. The first message of the agent is the goal and the input as JSON. It works alone and nobody answers its questions, unless you [let it write to a person](#let-the-agent-of-a-step-write-to-a-person).
 
 Write the output schema with care, because it is the only way the agent can answer:
 
@@ -317,7 +382,7 @@ A run of a workflow belongs to a case, and the agent of a step has tools for it.
 | `case_set_tag` | Sets a tag, such as `channel` to `web` |
 | `case_attach_file` | Attaches a text as a `.txt`, `.md`, `.csv`, or `.json` file, of at most 100,000 characters |
 | `list_files` | Lists the files of the case, also those that a person or another step attached |
-| `view_file` | Opens one by its id. The agent sees images as they are, such as a photo of a handwritten sheet, and reads text files in parts of 98,000 characters |
+| `view_file` | Opens one by its id. The agent sees images and PDFs as they are, such as a photo of a handwritten sheet, reads text files in parts of 98,000 characters, and gets Word (`.docx`) and Excel (`.xlsx`) files as text |
 
 - Say in the `goal` or the `instructions` when to use them, such as `Name the case after the order.` The agent already knows to comment on a choice between alternatives and on a problem.
 - What it posts appears at once and stays, also when the step fails. A step that is tried again adds its comments beside those of the first attempt.
@@ -325,8 +390,59 @@ A run of a workflow belongs to a case, and the agent of a step has tools for it.
 - The next step does not see what the agent attached. Put a field such as `summaryFileId` in the `outputSchema`, and say in the goal that it is the id of the attached file.
 - When the step is about one file, put its id in the input and say so in the goal. The agent then opens it at once and does not have to choose from the list.
 - To see images, the agent needs a model that can read them. When it cannot do without, [make the push check it](#when-the-agent-has-to-see-images). Only a limited number stays in its view at a time, so for many files let it note what it reads, or give each file to [an item of its own](backend.md).
-- PDF, Word and Excel files cannot be opened yet. Turn them into text in a step before it.
+- A PDF has at most 100 MiB, a Word or Excel file 20 MiB. A long PDF opens page by page, and an Excel file also sheet by sheet. Formulas show the value that was saved last, and images and charts in Word and Excel files are left out. Other kinds, such as PowerPoint or the older `.doc` and `.xls`, do not open: turn them into text in a step before it, or in [a tool of the agent](#work-with-files).
 - `view_file` replaces `case_open_file`. Change instructions that name the older tool at your next push; until then the agent is told about the new name.
+
+### Let the agent of a step write to a person
+
+The agent of a step can write to one person on their phone and wait for the answer. The person is a user of your Walde account, or a user of a [user pool](backend.md#user-pools) of the site, such as a customer, and has linked their WhatsApp or Telegram. Allow the tool `message` of the channel in `connectors`, and name the field of the input that holds the person:
+
+```typescript
+// dev/cloud/src/steps/remind-of-lesson.ts
+import { WaldeAgentStep, WaldeUser, WaldeWhatsApp } from '@walde.ai/sdk';
+import { z } from 'zod';
+import { ClubDesk } from '../agents/club-desk';
+
+const RemindInputSchema = z.object({
+  member: z.object({ scope: z.literal('pool'), pool: z.string(), userId: z.string() }),
+  lesson: z.string(),
+});
+const RemindOutputSchema = z.object({ answer: z.enum(['comes', 'does-not-come', 'unclear']) });
+
+export class RemindOfLesson extends WaldeAgentStep<z.infer<typeof RemindInputSchema>, z.infer<typeof RemindOutputSchema>> {
+  readonly inputSchema = RemindInputSchema;
+  readonly outputSchema = RemindOutputSchema;
+  readonly agent = ClubDesk;
+  readonly goal = 'Remind the member of the lesson, and ask whether they come.';
+  readonly connectors = [WaldeWhatsApp.use().allow('message', { to: WaldeUser.fromInput('member') })];
+}
+```
+
+| The field holds | Who it is | Channels |
+|---|---|---|
+| `'anna@example.com'` | A user of your Walde account | WhatsApp, Telegram, hub |
+| `{ scope: 'walde', userId }` | A user of your Walde account, by id | WhatsApp, Telegram, hub |
+| `{ scope: 'pool', pool, userId }` | A user of this pool of the site | WhatsApp, Telegram |
+
+- `WaldeTelegram` and `WaldeHub` work as `WaldeWhatsApp` does, and a step uses one of the three. `WaldeUser.email('anna@example.com')` in `to` names the same user of your account at every run.
+- The `userId` of a pool user is the one of `this.user().id` in your APIs and of `person.user` in a tool. Never put a customer's email address in the field: an address means a user of your account, so the message reaches nobody, or a colleague with the same address.
+- The profile needs no `chat`. When the pool has an agent of its own, that agent gets what the customer writes at any other time, and the step gets the answer to its question.
+- The first message starts with a line that says who writes. A pool user reads the `businessName` of the profile that answers the pool, as in `Club desk (Riverside Tennis)`, or the agent's name alone when no profile does. A user of your account reads the name of the project there.
+- WhatsApp delivers free text for 24 hours after the person's last message. Later the person gets an invitation to write, and the agent's message follows when they do.
+- One step at a time talks with a person on a channel. The questions of the others wait until it ends.
+- Give the placed step a timeout, from `'1m'` to `'30d'`, for a person who never answers: `WaldeStep.of(RemindOfLesson).timeout('2d')`. Without one it waits for 30 days.
+- A step that is tried again asks the person again, in a new conversation.
+
+The step fails when it cannot reach the person, and no other person or channel is tried:
+
+| Code | Meaning |
+|---|---|
+| `agent/recipient-not-resolved` | The field holds none of the forms above |
+| `agent/recipient-not-in-tenant` | Your account or the pool has no such user, or the user is disabled or has no verified address |
+| `agent/recipient-unreachable` | The user has linked no account on the channel, or is a pool user and the channel is the hub |
+| `agent/recipient-not-permitted` | A user of your account whose access does not let them chat with the agents of the site. It can come after the question, when they answer |
+
+Use an agent when the answer needs judgment or a conversation. When one question with a few choices is enough, a [human step](backend.md#a-step-that-asks-a-person) asks it without a model, but only a user of your Walde account.
 
 ## Let an agent leave a note
 

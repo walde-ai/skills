@@ -20,7 +20,7 @@ Walde is a platform for building high-performance web applications. It can build
 - Container Workers, run custom container images for complex logic and non-standard TCP or UDP protocols, in any language
 - Identity, authenticate user and offer different privilege levels, allow registration and OAuth-based SSO
 - Observability, logs and metrics for backend and frontend code that runs
-- AI Gateway, use models from different LLM providers including Anthropic, OpenAI, GLM, Kimi, and others
+- AI Gateway, use models from different LLM providers including Anthropic, OpenAI, Kimi, and others
 - Agent sandbox, run fully independent AI agents with any model with their own machine, sandbox environment, and tools
 - Native work management application to direct the work of humans and agents
 - Walde SDK, convenient Typescript functions to define, create, and use any Walde resource and capability
@@ -97,7 +97,7 @@ walde/
 ├── cli.md             # The command reference for builder workflows, cases included
 ├── frontend.md        # The Vue UI structure and the SDK read path
 ├── admin.md           # The admin SDK for scripts: sites, content, assets, cloud push, configuration, usage, billing
-├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, file stores, feeds, charts of accounts, workflows, cases and their categories, connectors
+├── backend.md         # Cloud API handlers, contracts, the notification relay, stores, file stores, feeds, charts of accounts, workflows, cases and their categories, connectors, WhatsApp messages with customers, payments with Stripe
 ├── agents.md          # Agents of a project: tools, skills, agents, profiles, agent steps of a workflow
 └── content.md         # The content model: formats, publishing, consumption
 ```

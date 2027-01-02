@@ -6,11 +6,11 @@ Serverless functions and native document stores the Walde way, plus the map of e
 
 Be explicit about which side of this scope a feature falls on when you plan or scope backend work, because the two sides are built differently.
 
-The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay, third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address, and feeds, which change a page while a visitor has it open. Build these directly and feature-complete; no one else is involved.
+The native surface covers everything the workspace builds and `walde push` deploys: the static frontend, CMS content and assets, Cloud API handlers with the notification relay and [notifications to Walde's staff](#telling-waldes-staff), third-party HTTP API calls using declared environment variables and secrets, scheduled tasks, application events and the event-driven tasks that subscribe to them, native document stores, file stores for the files a handler stores, a visitor uploads from the browser, and a page shows from a public store or receives through a download address, feeds, which change a page while a visitor has it open, messages with the customers of the business over its own WhatsApp number, and payments on its own Stripe account. Build these directly and feature-complete; no one else is involved.
 
 Agents have a file of their own, [agents.md](agents.md): you write their tools, instructions, and models in the workspace, and `walde push` deploys them. An agent works as a [step of a workflow](agents.md#give-an-agent-a-step-of-a-workflow), and the users of your business can talk with one that has a [`chat`](agents.md#give-it-a-model-and-a-container). An agent that talks with the visitors of a site is delivered by the Walde team.
 
-Beyond the native surface, Walde supports payments, independent running containers, storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
+Beyond the native surface, Walde supports independent running containers and storage shapes a document store does not provide — a relational database or a search engine. The workspace does not build these: the Walde team delivers them. When a feature you are scoping needs one, say so before building. State that it will need human work, propose an alternative on the native surface when one exists (data shaped as content or kept in a store, a notification relay or third-party HTTP API call in place of an integration), and ask whether the user wants to go ahead. Scope and build the native parts while that answer is pending.
 
 ## One task per file
 
@@ -35,9 +35,21 @@ export class MyApi extends WaldeApi<MyApiInput, MyApiOutput> {
 }
 ```
 
-Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API answers at `/_walde/api/<kebab-name>` unless it declares a `path` (see [Endpoints for outside callers](#endpoints-for-outside-callers)). An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), and `cloud` (notifications and outbound events). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
+Use `walde task create --name MyApi --kind api` (or the legacy alias `walde api create --name MyApi`) to scaffold the contracts file, the task file, and the registry entry; it derives the kebab-case file name (`my-api.ts`) and the camelCase registry key (`myApi`) from the class name. An API answers at `/_walde/api/<kebab-name>` unless it declares a `path` (see [Endpoints for outside callers](#endpoints-for-outside-callers)). An API task cannot be named `Ping` or `Sping`: API Gateway answers `/ping` and `/sping` itself as its health check, so the task would never run. `walde task create`, `walde dev`, and `walde push` refuse those names; pick another, such as `PingStatus`. Inside `handler`, `this.context` exposes read-only `execution` (`id`, `taskName`, `taskKind`), `event` (trigger cause metadata), `logger` (structured JSON logging), `cloud` (notifications and outbound events), and `site` (the address of the stage, see [Links back to the site](#links-back-to-the-site)). Stores and user pools are reached through `this.cloud()`, typed from the handler's `permissions`, as the sections below describe.
 
 Tasks run on Node.js 22, so a task may import the Node.js built-ins (`node:crypto`, `node:fs`, `Buffer`, `process`). The cloud package `walde init` scaffolds declares `@types/node`, which the type-check of `walde push` and `walde dev` needs to resolve them. In a workspace whose `dev/cloud/package.json` lacks it, the push fails with `TS2307: Cannot find module 'node:crypto'` and a hint; run `npm install --save-dev @types/node@22` in `dev/cloud`.
+
+## Links back to the site
+
+A task that gives somebody an address of the site, such as a link in a message or the page that another service returns to, builds it from `this.context.site.url`:
+
+```typescript
+const page = `${this.context.site.url}/orders/${orderId}`;
+```
+
+The address has no slash at its end. It is the first verified domain of the stage, or the address that Walde gave the site while it has none, and under `walde dev` it is the address that Vite printed. So the same code works in every stage: never write a domain into a task, and never keep one as a variable for this. A domain that is verified later reaches the code by itself within a few minutes.
+
+On a stage that was last pushed before this existed, reading it throws an error that says to push the site again.
 
 ## Memory and timeout
 
@@ -640,7 +652,7 @@ In a unit test, `simulateWorkflowStep` gives `send` a token that is always the s
 
 ### A step that asks a person
 
-A human step sends a question to one person on WhatsApp and waits for the answer. The person is a user of the workspace: an owner, a colleague, anybody who signs in to Walde and has linked their WhatsApp account. Customers of the site cannot be asked. The class lives in `dev/cloud/src/steps/<name>.ts`:
+A human step sends a question to one person on WhatsApp and waits for the answer. The person is a user of the workspace: an owner, a colleague, anybody who signs in to Walde and has linked their WhatsApp account. Customers of the site cannot be asked this way, but [the agent of a step](agents.md#let-the-agent-of-a-step-write-to-a-person) can write to them. The class lives in `dev/cloud/src/steps/<name>.ts`:
 
 ```typescript
 // dev/cloud/src/steps/approve-refund.ts
@@ -775,7 +787,7 @@ The `outputSchema` of the task declares `confirmationId` beside `orderId`.
 - **Always await `attachFile`.** A file that is still uploading when the handler returns is not on the case. A file has at most 100 MiB. A retry that attaches the same file with the same name adds it once.
 - **Pass a file on by its id.** `attachFile` answers it; return it as a field of the output, and a later step reads the file with `await this.context.case.openFile(id)`, which answers `name`, `contentType`, `sizeBytes`, and `body`. The whole file is in memory, so give the task enough of it. The step that attached a file cannot open it itself.
 - **A step posts at most 20 times**, 10 of them files, and 32 KB in all. A comment has 1 to 2,000 characters, a title is one line of up to 120. The last title, category, and value of a tag count.
-- **In a loop each item posts for itself**, with limits of its own, and its posts appear when it ends. Name the item in a comment. A case holds at most 500 files, so do not attach one for each item of a longer list.
+- **In a loop each item posts for itself**, with limits of its own, and its posts appear when it ends. Name the item in a comment. A case holds at most 500 files, so do not attach one for each item of a longer list. All uploads of an account to its cases, conversations, and briefs together are at most 100 GB and 10,000 files a day; after that, `attachFile` throws with the reason `upload-limit` until 00:00 UTC.
 - **A post never fails the step.** One that breaks a rule is left out: the log has a warning, and [`walde case step`](cli.md#cases) and `attempts()` of the [admin SDK](admin.md#cases) name it with the reason. Long posts beside a large output lose nothing.
 - **Your editor knows the categories.** `walde dev` and `walde push` write `dev/cloud/src/walde-case-categories-registry.ts`, and `setCategory` then accepts the paths of `categories.ts` alone. Commit the file and never edit it.
 
@@ -1009,6 +1021,77 @@ async handler(input: ContactInput): Promise<{ received: boolean }> {
 Format the notification `title` and `body` from the validated input, push it to the admin target, and throw on an error result so the runtime returns a failure envelope. A notification-relay handler performs no other I/O beyond emitting the event. Alongside notifications, handlers can persist documents in native stores, covered next; anything beyond those two surfaces falls outside the native scope above.
 
 The same no-argument pattern works under `walde dev`. The local API server injects a stand-in configuration, so the push succeeds and the notification logs to the `[api]` console stream with its `op`, `target`, `title`, and `body`. Check that console output to verify what production would email; nothing leaves the machine.
+
+### Telling Walde's staff
+
+`NotificationTarget.Admin` reaches the people of the business. A task that meets something which only Walde can solve, such as a workflow that stops for a reason nobody in the business understands, tells Walde's staff instead:
+
+```typescript
+import { WaldeStaff, WaldeTask } from '@walde.ai/sdk';
+
+export class ImportOrders extends WaldeTask<ImportInput, void> {
+  readonly inputSchema = importInput;
+  readonly permissions = [WaldeStaff.grant().notify()] as const;
+
+  async handler(input: ImportInput): Promise<void> {
+    const problem = await importOrders(input);
+    if (problem === null) return;
+    const sent = await this.cloud()
+      .waldeStaff()
+      .notify({ title: 'The import of orders stopped', body: `The file has a column that the import does not know: ${problem.column}.` })
+      .resolve();
+    if (sent.isErr()) throw sent.unwrapErr();
+  }
+}
+```
+
+- **Walde's staff are the people who run Walde, not the staff of the business.** To reach somebody of the business, use the notification relay or a [step that asks a person](#a-step-that-asks-a-person).
+- **Walde decides who is told** and adds which site, task and case the notification comes from. You name no recipient, and a reply does not come back to the task. Staff answer the owner of the account.
+- **`title`** is one line of at most 120 characters, and **`body`** plain text of at most 4,000. Markup is shown as it was typed.
+- **`case: { id }`** names a case of the site. A step of a workflow and a tool of its agent need not name theirs.
+- **Write what happened, what the task tried, and what you expect.** Leave out passwords and keys, and personal data that staff do not need: name the case instead of copying it.
+- **A site can send 10 a day and an account 20**, and the day begins at 00:00 UTC. Walde can set another number for an account or turn the notifications off, and `limit-reached` with `retryAfterSeconds` 0 says that they are off. Notify when somebody has to act, not on each error of a loop. The same notification sent again by a repeated event or step counts and arrives once.
+
+A refusal is a `WaldeStaffNotificationError` whose `reason` is `limit-reached`, `rate-limited`, `case-not-found` or `invalid-notification`, with `retryAfterSeconds`. Do not tell a user that somebody will look at it unless the result is ok. Under `walde dev` the terminal prints the notification after `[walde staff]`, and nobody gets it.
+
+### Reading the usage of agent runs
+
+When an application serves many customers in one account, it needs to know what each of them costs in AI usage. Each tool of an agent knows its run as [`this.context.run.id`](agents.md#read-who-the-agent-talks-with). Keep that id with the customer in a store, and let a scheduled task read what the runs of a day used:
+
+```typescript
+import { WaldeInput, WaldeSchedule, WaldeTask, WaldeTrigger, WaldeUsage, type RunDayUsage } from '@walde.ai/sdk';
+
+export class ReadUsageOfRuns extends WaldeTask {
+  readonly inputSchema = WaldeInput.none();
+  readonly triggers = [WaldeTrigger.schedule('evening', WaldeSchedule.daily().at('20:00').inTimeZone('UTC'))];
+  readonly permissions = [WaldeUsage.grant().read()] as const;
+
+  async handler(): Promise<void> {
+    // The figures of a day are final on the evening of the third day after it.
+    const day = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+    const rows: RunDayUsage[] = [];
+    let cursor = '';
+    do {
+      const page = await this.cloud().usage().runs({ fromDt: day, toDt: day, limit: 1_000, cursor }).resolve();
+      if (page.isErr()) throw page.unwrapErr();
+      rows.push(...page.unwrap().runs);
+      cursor = page.unwrap().nextCursor;
+    } while (cursor !== '');
+    // Look up the customer of each `runId`, add up `microCredits`, and save one row for each customer and day.
+  }
+}
+```
+
+- **A row** is one run on one UTC day: `runId`, `agentSlug`, `projectId`, `models` with `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` and `microCredits` for each `model`, `computeMinutes` and `computeMicroCredits`, `microCredits` for all of it, and `isFinal`. `model` is the same name that `readonly model` of an agent has, such as `anthropic/claude-sonnet-5`. A run across midnight has a row on both days. A credit is 1,000,000 micro-credits.
+- **`isFinal`** says whether the figures can still change. A day is final soon after 19:00 UTC on the third day after it. You can read it earlier, but then read it again when it is final, and replace what you saved.
+- **The rows of an agent on a day add up to its line in [`admin.usage().breakdown()`](admin.md#usage).** The micro-credits are the full price, before the allowances of the plan. The container of your own agents is a cost of the project and not of a run, so it is not in the rows.
+- **Voice calls** have rows with an empty `runId`: the speech of a day and a project, with `agentSlug` `voice-call`. What an agent did in a call is in the row of its run.
+- **Follow `nextCursor` until it is empty.** A page can have fewer rows than `limit`, or none, and still be followed by another one. `projectId` and `agentSlug`, such as `tenant/support`, are filters.
+- **You can read the 34 days before today, and today.** Save what you need for longer. `limit` is 1 to 1,000 and 200 when you leave it out, and all tasks of a site have 60 calls a minute together.
+- **`run(runId)`** reads one run from its start to its end, or until now. For a daily table use `runs`, because one call has a whole page.
+- **The permission covers the runs of the whole account**, not only those of the project of the site. Give it to a task and not to a public API.
+
+A refusal is a `WaldeRunUsageError` whose `reason` is `invalid-request`, `beyond-horizon`, `run-not-found`, `too-many-meters` or `rate-limited`, with `retryAfterSeconds`. `too-many-meters` means that a day has more than 60,000 metered calls. The message names the day: ask for a range without it, and read its runs one by one with `run(runId)`. Under `walde dev` no agent runs on the platform, so `runs` answers an empty page and `run` answers `run-not-found`.
 
 ## Stores: the native document store
 
@@ -1511,7 +1594,7 @@ A feed without parameters takes no second argument: `this.cloud().feed(Announcem
 | Error | When |
 |---|---|
 | `WaldeFeedMessageError`, reason `params-invalid`, `message-invalid`, or `message-too-large` | The parameters or the message do not fit the feed's schemas or limits |
-| `WaldeFeedPublishError`, reason `throttled`, `unavailable`, or `refused` | The message was not accepted after the attempts |
+| `WaldeFeedPublishError`, reason `throttled`, `unavailable`, or `refused` | The message was not accepted after the attempts. `refused` with HTTP 403 in its message can appear in the first minutes after a push that let the task publish to the feed: AWS sometimes takes longer than the push waits for. If it goes on, push again. |
 | `WaldeFeedAccessError`, thrown | The handler holds no grant for the feed. It also fails to compile. |
 
 ### Who can read what
@@ -1746,7 +1829,7 @@ No grant includes another: a back office that shows a case and closes it needs `
 - **Stop a run in one of two ways.** `cancelExecution()` ends the run and resolves the case as `cancelled`. `resolveAs(...)` ends the active run too and gives the case the outcome you name, and it needs `.manage()` alone. Neither undoes what the steps have done, such as an order. To hold a run instead, `pauseExecution` lets the step in progress finish and stops before the next one. Without an `executionId`, the latest run of the case is meant. `resumeExecution` also succeeds for a run that a blocked version holds, and the run then pauses again before the same step.
 - **Delete with care.** `case(...).delete()` takes a resolved case with its runs, comments, and files, and nothing brings it back. On any other case it answers `not-resolved`. Check in the handler that the case is one this caller may delete, and give `.delete()` to that handler alone. To delete everything that one person has sent, use `cases().deleteCustomer(...)` of the [admin SDK](admin.md#cases), which cloud code does not have.
 - **In a step, use `this.context.case`** for the step's own case. It needs no grant and [posts when the attempt ends](#what-a-step-leaves-on-its-case). A step cannot resolve, assign, reopen, restart, or delete its own case with a grant, nor pause or cancel its own run: that is refused as `own-case`, because the transitions of the workflow do it.
-- **In a [tool of an agent](agents.md#read-who-the-agent-talks-with), the model writes the input**, so an input never says who asks or what they may see. `this.context.run.person` is the person the agent talks with, a user of your Walde account. Decide in the handler which cases they may see, and answer an unknown number and the number of any other case in the same way.
+- **In a [tool of an agent](agents.md#read-who-the-agent-talks-with), the model writes the input**, so an input never says who asks or what they may see. `this.context.run.person` is the person the agent talks with, and its `user` says whether that is a user of your Walde account or of a user pool. Decide in the handler which cases they may see, and answer an unknown number and the number of any other case in the same way.
 - **A feed can use the grant in `authorize`**, to let a customer listen to the changes of their own request. `authorize` has 8 seconds, so make one call there.
 
 A refusal is a `WaldeCaseError` with a `reason`. `busy` was tried again already. After `execution-active`, `already-resolved`, and the other reasons about the state of a case, read it again, because somebody else changed it. `too-many-requests` passes after a minute: the code of a site has 1,200 calls a minute, and the code of a tenant can look up 60 Walde users for `assign`. An operation on a run can also answer a `WaldeWorkflowError`, such as `run-ended`, `already-paused`, or `not-paused`. Its `busy` was not tried again, and you can do that at once. When Walde did not confirm a change, the error says that its outcome is unknown: look at the case before you run it again.
@@ -1852,12 +1935,13 @@ A Cloud API handler administers users through `this.cloud().userPool(UsersUserPo
 
 - `.read()`: `user(...).get()`, `users()`, and `group(name).users()` (also required alongside mutations when addressing a user by `{ id }`).
 - `.invite()`: `user({ email }).create()` (chaining `.groups(...)` also requires `.manageGroups()`, and `.profile({ attributes })` must supply every required custom attribute).
-- `.updateProfile()`: `user(...).profile({ name, attributes }).update()` (the only way to write custom attributes after invite; `email` never changes).
+- `.updateProfile()`: `user(...).profile({ name, language, attributes }).update()` (the only way to write the language and custom attributes after invite; `email` never changes, and what you do not name stays as it is).
 - `.manageGroups()`: `user(...).group(name).add()` and `.remove()`.
 - `.suspend()`: `user(...).disable()` and `.enable()`.
 - `.revokeSessions()`: `user(...).signOut()`.
 - `.resetPassword()`: `user(...).resetPassword()`.
 - `.delete()`: `user(...).delete()`.
+- `.linkAccounts()`: `user(...).linkedAccounts()`, [the WhatsApp and Telegram of the user](#link-the-whatsapp-or-telegram-of-a-user). It needs no `.read()` for a user by `{ id }`.
 
 ```typescript
 import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
@@ -1886,9 +1970,62 @@ export class InviteEditor extends WaldeApi<InviteEditorInput, InviteEditorOutput
 }
 ```
 
+`language` is two small letters, such as `it`. [The agent of the site](agents.md#let-your-customers-reach-it-from-their-phone) is told the language of the customer it talks with, and Walde writes its own messages on the phone in it. Those exist in English and Italian, and every other language gets English. `get()` and `users()` answer `language` as an `Option<string>`, like `name`. The user cannot change it from the browser, so let your site ask for it and write it in a handler with the grant `.read().updateProfile()`:
+
+```typescript
+await this.cloud().userPool(MembersUserPool).user({ id: this.user().id }).profile({ language: 'it' }).update().resolve();
+```
+
 Selectors are `{ email }` or `{ id }` (there is no `{ username }` selector). Calling an operation not covered by `readonly permissions` fails at compile time with TS2684, and bypassing the compiler fails at runtime with `WaldeUserPoolAccessError` before any request leaves the process. Domain outcomes resolve to `WaldeUserPoolUserError` (`user-not-found`, `user-exists`, `group-not-found`), and engine or IAM failures resolve to `WaldeUserPoolEngineError`. Helpers outside the handler type their client with `WaldeCloud<[typeof UsersInvite]>` or `WaldeCloud<[WaldeUserPoolGrant<typeof UsersUserPool, 'invite'>]>`.
 
 No backend operation or CLI command accepts a password: `create()` generates a temporary password (emailed in AWS, printed to the `[api]` stream under `walde dev` or stdout under `walde user create --local`) and `resetPassword()` triggers a reset code.
+
+### Link the WhatsApp or Telegram of a user
+
+A user of a pool can talk with [the agent that answers the pool](agents.md#let-your-customers-reach-it-from-their-phone) once an account of theirs is linked. Your code makes a code, and the user sends it from their phone:
+
+```typescript
+import { WaldeApi, WaldeAuth } from '@walde.ai/sdk';
+import { MembersUserPool } from '../user-pools/members';
+
+export class ConnectWhatsApp extends WaldeApi<void, { url: string; expiresAt: string }> {
+  readonly auth = WaldeAuth.pool(MembersUserPool);
+  readonly permissions = [MembersUserPool.grant().linkAccounts()];
+
+  async handler(): Promise<{ url: string; expiresAt: string }> {
+    const accounts = this.cloud().userPool(MembersUserPool).user({ id: this.user().id }).linkedAccounts();
+    const code = await accounts.createCode({ channel: 'whatsapp' }).resolve();
+    if (code.isErr()) {
+      throw code.unwrapErr();
+    }
+    const { url, expiresAt } = code.unwrap();
+    return { url, expiresAt };
+  }
+}
+```
+
+Show `url` as a link or a QR code. It opens WhatsApp or Telegram with the message already written, and the user only sends it. An administration page does the same for somebody else with `user({ id })` or `user({ email })`, behind a rule such as `WaldeAuth.groups('admin')`: whoever has the code becomes this user for the agent.
+
+| Operation | Answer |
+|---|---|
+| `createCode({ channel })` | `{ channel, code, url, expiresAt }`. The code works once, for `whatsapp` or `telegram` as you asked, within 7 days. A new code for the same user and channel replaces the one before |
+| `list()` | `[{ id, channel, linkedAt, lastMessageAt }]`, the accounts whose messages reach the agent now. A user has at most one on each channel, and linking another one replaces it |
+| `unlink({ id })` | Ends the link, and answers the accounts that are left |
+
+No answer holds a phone number or the id of the account on its channel, and your code cannot learn them. `id` names the link and nothing else. An account that is gone from the list was unlinked, or its owner linked it to somebody else. Nothing says where it went. `lastMessageAt` is when the user last wrote there. While that is less than 24 hours ago, a message on WhatsApp reaches them at once.
+
+A refusal is a `WaldeSiteUserAccountError` with a `reason`, and nothing was changed:
+
+| `reason` | Meaning |
+|---|---|
+| `user-not-found` | The pool has no such user |
+| `user-not-usable` | The user is disabled, or has no verified address |
+| `no-agent` | No agent of the site names the pool in `chat.userPools`. Push one first |
+| `channel-not-available` | Walde does not offer this channel here |
+| `account-not-found` | `unlink` names an account that this user does not have |
+| `rate-limited` | More than 60 calls of the site in a minute. Try again after `retryAfterSeconds` |
+
+Under `walde dev` the `url` is a page of the local server that stands for the phone. Open it, and the user has a linked account, so you can try an administration page from end to end. No message leaves your machine.
 
 ## Securing Cloud APIs
 
@@ -1956,7 +2093,7 @@ An outside caller cannot do everything over a Cloud API:
 
 Senders deliver an event again when they get no answer in time or an error, and sometimes without a reason. Make the work idempotent on the event's id.
 
-Everybody can call a public URL, from a script or from any website, and every request that reaches the handler is charged, one that `inputSchema` refuses included. No firewall and no limit per URL stands in front of it. Check the input strictly, such as the format of an id, before any call to another service.
+Everybody can call a public URL, from a script or from any website, and every request that reaches the handler is charged, one that `inputSchema` refuses included. No firewall stands in front of it, and one limit for the whole site: 100 calls a second, with 200 at one moment. A call above it gets `429` with `{"message":"Too Many Requests"}` and no `Retry-After`, and no handler runs. All APIs of the site share the limit, so a flood on one URL shuts out the others too, a payment webhook included. Write to Walde when your site needs more. Check the input strictly, such as the format of an id, before any call to another service.
 
 ### Changing a path
 
@@ -1970,7 +2107,7 @@ Before the first path of a project, update two things. Everybody who pushes need
 
 ## Webhooks from other services
 
-Stripe, GitHub, Shopify, and similar services sign the exact bytes of a webhook's body and send the signature in a header. Without a check of that signature, anyone who knows the URL can send a false "payment succeeded". Declare `WaldeInput.rawRequest()` to receive the request as it arrived: `method`, `path`, `query`, `headers`, `header(name)`, `body` (the bytes), and `text()`.
+Stripe, GitHub, Shopify, and similar services sign the exact bytes of a webhook's body and send the signature in a header. Without a check of that signature, anyone who knows the URL can send a false "payment succeeded". For the payments of the business's own account, use [Payments with Stripe](#payments-with-stripe), which needs no webhook. Declare `WaldeInput.rawRequest()` to receive the request as it arrived: `method`, `path`, `query`, `headers`, `header(name)`, `body` (the bytes), and `text()`.
 
 Scaffold the API with `walde task create --name StripeWebhook --kind api`, then replace the generated input type and schema:
 
@@ -2058,6 +2195,7 @@ Follow these rules in every webhook:
 - Refuse a false signature with `WaldeForbiddenError`, which answers `403`. Any other error answers `500`, which most senders treat as "try again".
 - Make the work idempotent on something inside the signed body, such as the event id: the same delivery may arrive twice. Do the recording in the task that does the work. Stripe signs a timestamp, so an old event can be refused; GitHub and Shopify sign the body alone, and their delivery ids are not covered by the signature.
 - Answer quickly: Shopify waits 5 seconds and GitHub 10. Check, publish an event, and return.
+- Expect to miss a delivery. Above the [limit of calls](#endpoints-for-outside-callers) the sender gets `429`, also when other APIs of the site used it up. Stripe sends the event again for up to three days, and GitHub does not send it again, so read the missed deliveries from its API or send them again there.
 - The API must be public. `walde push` and `walde dev` refuse it otherwise, also when a first user pool changes the default rule to signed-in users. Cookies are not passed; `Authorization` is.
 
 A request larger than about 6 MB never reaches the handler, and one with a binary body stops at about 4.5 MB. The answer is always the JSON envelope, so a service that checks a new URL by reading back a challenge, as Meta and Slack do, cannot use a Cloud API yet. A service that signs the full URL, as Twilio does, needs your public URL as a declared variable, because the handler cannot see the host.
@@ -2258,6 +2396,211 @@ const outcome = await invokeConnectorTool(Stripe, 'refundPayment', {
 });
 // outcome.kind is 'succeeded', 'rejected', 'misconfigured', or 'failed'
 ```
+
+## WhatsApp messages with customers
+
+A business connects its own WhatsApp number in the hub, under **Account › Connections**, and gives it to a stage of the project in **Settings › WhatsApp** or with [`walde whatsapp use`](cli.md#whatsapp). From then on, what customers write starts the tasks of that stage. This is not Walde's own number, over which the users of the account talk with Walde and which `WaldeTrigger.whatsapp(...)` and human steps use.
+
+### Answering a customer
+
+```typescript
+// dev/cloud/src/tasks/answer-customer.ts
+import { WaldeTask, WaldeTrigger, WaldeWhatsApp } from '@walde.ai/sdk';
+import type { EventTriggerSource, WaldeWhatsAppCustomerMessage } from '@walde.ai/sdk';
+
+export class AnswerCustomer extends WaldeTask<WaldeWhatsAppCustomerMessage, void, EventTriggerSource<WaldeWhatsAppCustomerMessage>> {
+  readonly inputSchema = WaldeWhatsApp.Message.payload;
+  readonly triggers = [WaldeTrigger.event('on-whatsapp', WaldeWhatsApp.Message)];
+  readonly permissions = [WaldeWhatsApp.grant().send()] as const;
+
+  async handler(message: WaldeWhatsAppCustomerMessage): Promise<void> {
+    const whatsapp = this.cloud().whatsapp({ number: message.number.identifier });
+    await whatsapp.message(message.messageId).markRead({ typing: true }).resolve();
+    const answer = await answerFor(message.text);
+    const sent = await whatsapp.to(message.customer.id).text(answer).resolve();
+    if (sent.isErr()) {
+      throw sent.error;
+    }
+  }
+}
+```
+
+`walde task create --name AnswerCustomer --kind task --trigger whatsapp` scaffolds this class.
+
+- **`message`** has `type`, `text`, `messageId`, `sentAt`, `number`, `customer`, `button`, `media`, and `transcription`. `customer.id` is what you answer to. `customer.phoneNumber` is empty when the person hides it.
+- **`type` can be `unsupported`**, for a kind of message that Walde does not know. Answer it too, for example with a request to write in words.
+- **Messages have no order**, and one can arrive twice. `sentAt` orders a conversation. A send repeated for the same message goes out once.
+- **`message.media`** has the `id` of a photo, a document or a sound. `await whatsapp.media(message.media.id).download().resolve()` answers `{ bytes, mimeType }`. Meta keeps a file for seven days.
+- **A voice note arrives once, with its sound in `media` and its words in `text`.** `transcription.status` is `failed` when nobody could understand it, and `text` is empty then: ask the person to write.
+- **`.buttons({ body, buttons })`** sends up to three choices. The answer is a message whose `button` has the `id` that you gave. `.image(...)` and `.document(...)` send files.
+- **`WaldeWhatsApp.Status`** is the event for what became of a message: `sent`, `delivered`, `read` or `failed`.
+- **A stage can have several numbers**, each under an identifier. Answer on `message.number.identifier`; `this.cloud().whatsapp()` without a number is `default`.
+
+A refusal is a `WaldeWhatsAppError` whose `reason` says what to do. The common ones are `window-closed`, `template-not-approved`, `no-number`, and `rate-limited`, which has `retryAfterSeconds`.
+
+### Writing first: templates
+
+WhatsApp delivers free text for 24 hours after the last message of the customer. Later, and to somebody who never wrote, only a template goes through, a text that Meta has approved. `walde whatsapp template create order-ready` writes the file, and you write the texts:
+
+```typescript
+// dev/cloud/src/templates/order-ready.ts
+import { WaldeWhatsAppTemplate } from '@walde.ai/sdk';
+
+export class OrderReady extends WaldeWhatsAppTemplate {
+  static readonly category = WaldeWhatsAppTemplate.UTILITY;
+  static readonly variables = { name: 'Giulia', order: '4821' };
+  static readonly body = {
+    it: 'Ciao {{name}}, il tuo ordine {{order}} è pronto.',
+    en: 'Hi {{name}}, your order {{order}} is ready.',
+  };
+}
+```
+
+```typescript
+import { OrderReady } from '../templates/order-ready';
+
+const sent = await this.cloud().whatsapp().to(customer)
+  .template(OrderReady, { language: 'it', variables: { name: 'Giulia', order: '4821' } })
+  .resolve();
+```
+
+- **`category`**: `UTILITY` for what the customer asked for, such as an order or a booking. Everything that promotes is `MARKETING`. Meta refuses a promotion that calls itself `UTILITY`.
+- **`variables`** gives each variable an example, which Meta's reviewers read. Use no data of a real person.
+- **`body`** has one text per language, under Meta's code for it. Every text uses all the variables, does not start or end with one, and has at most 1,024 characters.
+- **Push early.** Every push sends the new and changed texts to Meta, and a review can take a day. Until then a send is refused with `template-not-approved`. A changed text is reviewed while customers still get the approved one, as long as the variables stay the same.
+- **Read what Meta said** with [`walde whatsapp template list`](cli.md#whatsapp). A refused text needs another wording: change it and push again.
+
+### What WhatsApp requires of you
+
+The number belongs to the business, and Meta can restrict it when customers complain.
+
+- Write first only to people who agreed to get messages from this business on WhatsApp, and record when they did.
+- Stop as soon as somebody asks for it, in whatever words, and remember it in a store before the next send.
+- Give every conversation a clear way to reach a person, and hand over when the answer is not certain.
+- Answer on behalf of the business, about its products, orders and bookings. Meta's terms restrict general assistants on WhatsApp, so refuse what has nothing to do with the business.
+- Never train or tune a model on the messages, and keep of them only what the work needs.
+
+### Local development
+
+Nothing reaches Meta under `walde dev`. `walde whatsapp receive "Is there bread?" --from +393335550123` plays a customer, and the terminal of `walde dev` shows the conversation. `--button <id>` presses a button and `--file <path>` sends a file. Templates count as approved there.
+
+## Payments with Stripe
+
+A business connects its own Stripe account in the hub, under **Account › Connections**, and gives it to a stage of the project in **Settings › Stripe** or with [`walde stripe use`](cli.md#stripe). A task of that stage then calls Stripe with Stripe's own Node client, and runs when Stripe reports a payment. Walde keeps the key: the code never sees it, declares no secret for it, and needs no webhook. Stripe's documentation of the client applies, except for [what a task cannot do](#permissions-and-refusals).
+
+A business can connect a full secret key or a restricted one. A restricted key needs Write on Webhook Endpoints, which Walde checks, and the rights for what the code does, such as Write on Checkout Sessions. Without one of these Stripe answers the call with `403`, and its message can name the right. The business adds it to the same key in Stripe.
+
+Install the client with `npm install stripe` in `dev/cloud`.
+
+### Taking a payment
+
+An API creates a checkout, and the page sends the visitor to Stripe's address:
+
+```typescript
+// dev/cloud/src/tasks/create-checkout.ts
+import Stripe from 'stripe';
+import { WaldeApi, WaldeStripe } from '@walde.ai/sdk';
+import { CreateCheckoutInputSchema } from '../contracts/create-checkout';
+import type { CreateCheckoutInput, CreateCheckoutOutput } from '../contracts/create-checkout';
+import { CAKES } from '../domain/cakes';               // { panettone: { name: 'Panettone', eurcent: 3200 }, … }
+
+export class CreateCheckout extends WaldeApi<CreateCheckoutInput, CreateCheckoutOutput> {
+  readonly inputSchema = CreateCheckoutInputSchema;    // { cake: z.enum(['panettone', 'pandoro']) }
+  readonly permissions = [WaldeStripe.grant().write()] as const;
+
+  async handler({ cake }: CreateCheckoutInput): Promise<CreateCheckoutOutput> {
+    const { name, eurcent } = CAKES[cake];
+    const session = await this.cloud().stripe(Stripe).checkout.sessions.create({
+      mode: 'payment',
+      line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: eurcent, product_data: { name } } }],
+      metadata: { cake },
+      success_url: `${this.context.site.url}/thanks`,
+      cancel_url: `${this.context.site.url}/cakes`,
+    });
+    return { url: session.url! };
+  }
+}
+```
+
+```typescript
+const checkout = await walde.cloud().api().createCheckout({ cake: 'panettone' }).resolve();
+if (checkout.isOk()) {
+  window.location.assign(checkout.value.url);
+}
+```
+
+- **Take the price from the site's own data or from Stripe, never from the browser.** The page says what the visitor wants, and the task looks up what it costs.
+- **Build the return addresses from `this.context.site.url`**, so that each stage returns the visitor to itself.
+- **Card fields stay with Stripe.** Use Stripe's page, or Stripe's own fields inside yours. For the second, an API creates a payment intent and answers its `client_secret` with the `publishableKey` of `await this.cloud().stripeAccount().get().resolve()`, which needs `read`. A request with a card number is refused with `walde_card_data`.
+
+### Fulfilling an order
+
+The visitor can close the browser before the thanks page opens, and anybody can open that page without paying. So an order begins with Stripe's event, and with nothing that the page does:
+
+```typescript
+// dev/cloud/src/tasks/fulfil-order.ts
+import Stripe from 'stripe';
+import { WaldeStripe, WaldeTask, WaldeTrigger } from '@walde.ai/sdk';
+import type { EventTriggerSource, WaldeStripeEvent } from '@walde.ai/sdk';
+import { OrdersStore } from '../stores/orders';
+
+const Paid = WaldeStripe.event('checkout.session.completed');
+
+export class FulfilOrder extends WaldeTask<WaldeStripeEvent, void, EventTriggerSource<WaldeStripeEvent>> {
+  readonly inputSchema = Paid.payload;
+  readonly triggers = [WaldeTrigger.event('on-paid', Paid)];
+  readonly permissions = [WaldeStripe.grant().read(), OrdersStore.grant().write()] as const;
+
+  async handler(event: WaldeStripeEvent): Promise<void> {
+    if (event.metadata.walde_site !== event.site) {
+      return;                                          // a payment of another site on the same account
+    }
+    const session = await this.cloud().stripe(Stripe).checkout.sessions.retrieve(event.objectId);
+    if (session.payment_status !== 'paid') {
+      return;                                          // such as a bank transfer that is on its way
+    }
+    const saved = await this.cloud().store(OrdersStore)
+      .create({ id: session.id, cake: session.metadata?.cake ?? '', paidAt: event.createdAt })
+      .resolve();
+    if (saved.isErr()) {
+      throw saved.error;                               // the task runs again
+    }
+  }
+}
+```
+
+`walde task create --name FulfilOrder --kind task --trigger stripe` scaffolds a task like this one.
+
+- **The event names the object and does not hold it.** Events come in any order, so read the object from Stripe before you act on it.
+- **An event can arrive twice.** `create` under the id of the session makes one order of both.
+- **Some payments take days.** Subscribe the task also to `checkout.session.async_payment_succeeded` when you accept bank transfers or direct debits.
+- **Every stage that uses an account gets its events and can read all of it.** Walde writes the id of the site into `metadata.walde_site` of what its code creates. Two sites that must not see each other need an account each.
+- **What Stripe creates itself has no `walde_site`**, such as a dispute or the invoice of a subscription. Such an invoice holds the metadata of the subscription in `parent.subscription_details.metadata`.
+
+### Permissions and refusals
+
+`WaldeStripe.grant()` takes `read()`, `write()`, and `refund()`, and none includes another. `write` creates objects and takes payments, and only `refund` gives money back, also through a credit note or the cancelling of a payment. Give a task the least that it needs.
+
+A refusal is one of the errors of Stripe's client, with a `code` of Walde: `walde_no_account` when the stage has none, `walde_not_active` when its owner has to replace the key, `walde_not_granted`, and `walde_not_supported` for what a task cannot do, such as a payout, a transfer to another account, or a file.
+
+A task that an event, a schedule, or a workflow starts can run twice. The SDK gives its requests the same idempotency keys each time, so a payment is made once within 24 hours. When the parameters differ between the runs, for example because they hold the present time, set an `idempotencyKey` of your own.
+
+The tools of an [agent](agents.md) cannot use Stripe. In a [workflow](#workflows), a step of code does it.
+
+### Test and live
+
+A stage has an account in test mode or in live mode. Keep a test account on every stage but the one that sells, and give that one the live account with `walde stripe use <account> --target prod --live` once a test payment has gone all the way. Customers, products, and prices of the test account do not exist in the live one, so never write one of their ids into the code. Look a price up by its `lookup_key`, or send the amount as above.
+
+### Local development
+
+`walde dev` calls a real Stripe account in test mode. The person who develops puts its keys into `dev/cloud/.env.local`, which is never committed. Never ask for a key in a conversation:
+
+```text
+STRIPE_SECRET_KEY=rk_test_...
+STRIPE_PUBLISHABLE_KEY=pk_test_...
+```
+
+Pay with [a test card](https://docs.stripe.com/testing) and the task runs a few seconds later, without a tunnel or another tool. A live key is refused.
 
 ## Configuration and secrets
 

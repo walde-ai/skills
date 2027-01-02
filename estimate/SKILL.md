@@ -41,8 +41,8 @@ estimate/
 ├── opportunity.md     # How to spot value-adding modules the customer did not ask for
 ├── pricing.md         # How to price each module and estimate its internal cost, with rate tables
 ├── company.md         # The user's own company: what to know, when to ask, how to persist
-├── market-data.md     # The market price dataset: how to read market-prices.csv and anchor prices
-├── market-prices.csv  # The market price dataset: one row per quoted line, by service, zone, cadence
+├── market-data.md     # The market price dataset: where its prices come from, how to read them and anchor to them
+├── market-prices.csv  # The market price dataset: a few real quote lines, all others modelled, by service, zone, cadence
 ├── web-development.md # Service guide: sites and pages
 ├── ecommerce.md       # Service guide: online shops
 ├── meta-ads.md        # Service guide: Meta (Facebook, Instagram) advertising
